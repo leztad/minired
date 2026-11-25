@@ -22,6 +22,8 @@ export interface Device {
   osDeducido?: string;      // Fully consolidated operating system / device type
   tipo?: string;            // Categorized device type (e.g. switch, router, ap, pc, etc.)
   ubicacion?: string;       // Physical location of the device (e.g. "Rack A", "Piso 2", "Oficina 101", etc.)
+  usuario?: string;         // Device access username (e.g. admin, root)
+  clave?: string;           // Device access password / secret
 }
 
 export interface Sensor {
@@ -144,3 +146,46 @@ export interface LocationProfile {
   contactPhone?: string;
   securityNotes?: string;
 }
+
+export type FloorPlanSymbol =
+  | 'router'
+  | 'switch'
+  | 'wifi'
+  | 'camera'
+  | 'server'
+  | 'pc'
+  | 'printer'
+  | 'shield'
+  | 'pin'
+  | 'circle'
+  | 'square'
+  | 'triangle';
+
+export interface FloorPlanConvention {
+  id: string;
+  symbol: FloorPlanSymbol;
+  color: string;
+  label: string;
+  description: string;
+}
+
+export interface FloorPlanMarker {
+  id: string;
+  deviceId?: string;
+  ip: string;
+  host: string;
+  conventionId: string;
+  xPercent: number;
+  yPercent: number;
+  note?: string;
+}
+
+export interface FloorPlanData {
+  id: string;
+  name: string;
+  imageDataUrl: string | null;
+  markers: FloorPlanMarker[];
+  conventions: FloorPlanConvention[];
+  updatedAt: string;
+}
+

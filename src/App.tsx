@@ -520,6 +520,7 @@ export default function App() {
     | 'informes_optimizacion'
     | 'estabilidad_red'
   >('vista_general');
+  const [auditSubTab, setAuditSubTab] = useState<'audit' | 'floorplan'>('audit');
   const [snmpTargetIp, setSnmpTargetIp] = useState<string>('192.168.1.1');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('netmonitor_theme') as 'dark' | 'light') || 'dark';
@@ -779,6 +780,15 @@ export default function App() {
     }
   });
 
+  const [customCredentials, setCustomCredentials] = useState<Record<string, { usuario?: string; clave?: string }>>(() => {
+    try {
+      const cached = localStorage.getItem('netmonitor_custom_credentials');
+      return cached ? JSON.parse(cached) : {};
+    } catch {
+      return {};
+    }
+  });
+
   // External API Mac Resolution States
   const [isResolvingVendors, setIsResolvingVendors] = useState<boolean>(false);
   const [apiResolutionsCount, setApiResolutionsCount] = useState<number>(0);
@@ -1013,13 +1023,15 @@ export default function App() {
   };
 
   const handleClearCustomizations = () => {
-    if (confirm("¿Estás seguro de que deseas eliminar TODOS los nombres, marcas y ubicaciones personalizadas? Esta acción no se puede deshacer.")) {
+    if (confirm("¿Estás seguro de que deseas eliminar TODOS los nombres, marcas, ubicaciones y credenciales personalizadas? Esta acción no se puede deshacer.")) {
       setCustomNames({});
       setCustomVendors({});
       setCustomLocations({});
+      setCustomCredentials({});
       localStorage.removeItem('netmonitor_custom_names');
       localStorage.removeItem('netmonitor_custom_vendors');
       localStorage.removeItem('netmonitor_custom_locations');
+      localStorage.removeItem('netmonitor_custom_credentials');
       addAlert("🗑️ Todas las personalizaciones de red se han restablecido de fábrica.", "success");
     }
   };
@@ -1040,6 +1052,11 @@ export default function App() {
       const customLocation = (d.mac && d.mac !== '—' && customLocations[d.mac]) !== undefined
         ? customLocations[d.mac]
         : customLocations[d.ip];
+
+      // Look up custom credentials: try MAC first, then IP
+      const customCred = (d.mac && d.mac !== '—' && customCredentials[d.mac]) !== undefined
+        ? customCredentials[d.mac]
+        : customCredentials[d.ip];
       
       const resolvedVendor = isGenericVendor(d.vendor)
         ? resolveVendorByMac(d.mac, d.host, d.ip)
@@ -1049,10 +1066,12 @@ export default function App() {
         ...d,
         host: customName !== undefined ? customName : d.host,
         vendor: customVendor !== undefined ? customVendor : resolvedVendor,
-        ubicacion: customLocation !== undefined ? customLocation : (d.ubicacion || locationName || 'Sede Local')
+        ubicacion: customLocation !== undefined ? customLocation : (d.ubicacion || locationName || 'Sede Local'),
+        usuario: customCred?.usuario !== undefined ? customCred.usuario : d.usuario,
+        clave: customCred?.clave !== undefined ? customCred.clave : d.clave
       };
     });
-  }, [devices, customNames, customVendors, customLocations, locationName, apiResolutionsCount]);
+  }, [devices, customNames, customVendors, customLocations, customCredentials, locationName, apiResolutionsCount]);
   
   // History point database (preload with realistic past records)
   const [historyData, setHistoryData] = useState<HistoryPoint[]>([
@@ -1294,6 +1313,26 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         return next;
       });
       addAlert(`Ubicación física del dispositivo ${ip} asignada a: "${finalLocation || locationName || 'Sede Local'}".`, 'info');
+    }
+  };
+
+  const handleUpdateDeviceCredentials = (id: string, usuario: string, clave: string) => {
+    const cleanUsuario = usuario.trim();
+    const cleanClave = clave.trim();
+    const targetDevice = devices.find(d => d.id === id);
+    if (targetDevice) {
+      const ip = targetDevice.ip;
+      const mac = targetDevice.mac;
+      setCustomCredentials(prev => {
+        const entry = { usuario: cleanUsuario, clave: cleanClave };
+        const next = { ...prev, [ip]: entry };
+        if (mac && mac !== '—') {
+          next[mac] = entry;
+        }
+        localStorage.setItem('netmonitor_custom_credentials', JSON.stringify(next));
+        return next;
+      });
+      addAlert(`Credenciales de acceso actualizadas para ${ip} (Usuario: ${cleanUsuario || 'Sin asignar'}).`, 'info');
     }
   };
 
@@ -3618,6 +3657,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
              activeView === 'event_logger' ? 'Consola de Eventos' :
              activeView === 'diseno_red' ? 'Herramientas L2/L3' :
              activeView === 'informes_optimizacion' ? 'Informes & Optimización' :
+             activeView === 'auditorias_red' ? (auditSubTab === 'floorplan' ? 'Plano Arquitectónico' : 'Auditorías de Red') :
              'Pruebas y Diagnóstico'}
           </li>
         </ul>
@@ -4049,20 +4089,36 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                 </button>
               </li>
               {enabledFeatures.auditorias_red !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('auditorias_red'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'auditorias_red' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>Auditorías de Red</span>
-                    <span className="ml-auto bg-emerald-500/10 text-emerald-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-emerald-500/20">AUDITOR</span>
-                  </button>
-                </li>
+                <>
+                  <li>
+                    <button 
+                      onClick={() => { setActiveView('auditorias_red'); setAuditSubTab('audit'); setIsMobileMenuOpen(false); }}
+                      className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
+                        activeView === 'auditorias_red' && auditSubTab === 'audit'
+                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
+                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>Auditorías de Red</span>
+                      <span className="ml-auto bg-emerald-500/10 text-emerald-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-emerald-500/20">AUDITOR</span>
+                    </button>
+                  </li>
+                  <li>
+                    <button 
+                      onClick={() => { setActiveView('auditorias_red'); setAuditSubTab('floorplan'); setIsMobileMenuOpen(false); }}
+                      className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
+                        activeView === 'auditorias_red' && auditSubTab === 'floorplan'
+                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
+                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-cyan-400" />
+                      <span>Plano Arquitectónico</span>
+                      <span className="ml-auto bg-cyan-500/10 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">PLANO</span>
+                    </button>
+                  </li>
+                </>
               )}
               {enabledFeatures.diseno_red !== false && (
                 <li>
@@ -5420,6 +5476,8 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                   addAlert(`📍 Ubicación de pruebas asignada a: "${final}"`, 'success');
                 }}
                 onUpdateDeviceLocation={handleUpdateDeviceLocation}
+                onUpdateDeviceCredentials={handleUpdateDeviceCredentials}
+                initialSubTab={auditSubTab}
               />
             </React.Suspense>
           )}

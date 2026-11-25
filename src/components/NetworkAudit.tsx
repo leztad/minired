@@ -3,12 +3,13 @@ import { Device } from '../types';
 import { 
   ShieldCheck, ShieldAlert, Download, FileJson, FileSpreadsheet, Copy, 
   Search, Sliders, Server, Wifi, Activity, Terminal, CheckCircle2, AlertTriangle, Info, Network,
-  ChevronDown, ChevronUp, Cpu, HelpCircle, Check, Trash2, Eye, Save, Play, RefreshCw, Sparkles,
+  ChevronDown, ChevronUp, Cpu, HelpCircle, Check, Trash2, Eye, EyeOff, KeyRound, User, Layers, Save, Play, RefreshCw, Sparkles,
   Target, History, FileText, Database, ArrowRight, CheckCircle, CheckSquare, X, MapPin, Pencil
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { resolveVendorByMac } from '../utils/macUtils';
 import { asyncGetItem, asyncSetItem } from '../utils/storageUtils';
+import ArchitecturalFloorPlan from './ArchitecturalFloorPlan';
 
 interface NetworkAuditProps {
   devices: Device[];
@@ -17,6 +18,8 @@ interface NetworkAuditProps {
   onNavigateToDetailedReport?: () => void;
   onUpdateLocationName?: (newLocation: string) => void;
   onUpdateDeviceLocation?: (deviceId: string, newLocation: string) => void;
+  onUpdateDeviceCredentials?: (deviceId: string, usuario: string, clave: string) => void;
+  initialSubTab?: 'audit' | 'floorplan';
 }
 
 interface HistoricalAudit {
@@ -44,11 +47,47 @@ export default function NetworkAudit({
   locationName,
   onNavigateToDetailedReport,
   onUpdateLocationName,
-  onUpdateDeviceLocation
+  onUpdateDeviceLocation,
+  onUpdateDeviceCredentials,
+  initialSubTab = 'audit'
 }: NetworkAuditProps) {
+  const [activeSubTab, setActiveSubTab] = useState<'audit' | 'floorplan'>(initialSubTab);
+
+  useEffect(() => {
+    setActiveSubTab(initialSubTab);
+  }, [initialSubTab]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [filterSegment, setFilterSegment] = useState('all');
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+
+  // --- DEVICE CREDENTIALS (USUARIO Y CLAVE) STATE ---
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [includeCredentialsInExport, setIncludeCredentialsInExport] = useState(true);
+  const [editingCredsDeviceId, setEditingCredsDeviceId] = useState<string | null>(null);
+  const [editingUsuarioText, setEditingUsuarioText] = useState('');
+  const [editingClaveText, setEditingClaveText] = useState('');
+  const [revealEditingClave, setRevealEditingClave] = useState(false);
+
+  const handleStartEditingCreds = (device: Device) => {
+    setEditingCredsDeviceId(device.id);
+    setEditingUsuarioText(device.usuario || '');
+    setEditingClaveText(device.clave || '');
+    setRevealEditingClave(false);
+  };
+
+  const handleSaveDeviceCreds = (device: Device) => {
+    const cleanUser = editingUsuarioText.trim();
+    const cleanPass = editingClaveText.trim();
+    if (onUpdateDeviceCredentials) {
+      onUpdateDeviceCredentials(device.id, cleanUser, cleanPass);
+    } else {
+      device.usuario = cleanUser || undefined;
+      device.clave = cleanPass || undefined;
+    }
+    setEditingCredsDeviceId(null);
+    onAddLog(`🔑 Credenciales actualizadas para ${device.ip} (Usuario: ${cleanUser || 'Sin asignar'})`, 'success');
+  };
 
   // --- LOCATION EDITING AFTER SCAN STATE ---
   const [isEditingAuditLocation, setIsEditingAuditLocation] = useState(false);
@@ -128,7 +167,8 @@ export default function NetworkAudit({
         d.host.toLowerCase().includes(term) || 
         d.ip.includes(term) || 
         d.mac.toLowerCase().includes(term) ||
-        (d.ubicacion || '').toLowerCase().includes(term)
+        (d.ubicacion || '').toLowerCase().includes(term) ||
+        (d.usuario || '').toLowerCase().includes(term)
       );
     });
   }, [activeDevices, searchTerm, filterSegment]);
@@ -513,6 +553,10 @@ export default function NetworkAudit({
         ip: d.ip,
         host: d.host,
         ubicacionFisica: d.ubicacion || locationName || 'Sede Local',
+        ...(includeCredentialsInExport ? {
+          usuario: d.usuario || '—',
+          clave: d.clave || '—'
+        } : {}),
         mac: d.mac,
         fabricanteResolucion: resolveVendorByMac(d.mac, d.host, d.ip),
         pingMs: d.ping,
@@ -540,13 +584,19 @@ export default function NetworkAudit({
   // EXPORT 2: CSV TABLE EXPORT
   const exportAsCSV = () => {
     let csvContent = "data:text/csv;charset=utf-8,";
-    csvContent += "IP_Address,HostName,Physical_Location_Ubicacion,MAC_Address,Manufacturer_Vendor,Ping_Latency_ms,Status,Physical_Segment,Interface\r\n";
+    csvContent += includeCredentialsInExport
+      ? "IP_Address,HostName,Physical_Location_Ubicacion,Usuario_Acceso,Clave_Acceso,MAC_Address,Manufacturer_Vendor,Ping_Latency_ms,Status,Physical_Segment,Interface\r\n"
+      : "IP_Address,HostName,Physical_Location_Ubicacion,MAC_Address,Manufacturer_Vendor,Ping_Latency_ms,Status,Physical_Segment,Interface\r\n";
 
     activeDevices.forEach(d => {
-      const row = [
+      const baseCols = [
         d.ip,
         `"${d.host.replace(/"/g, '""')}"`,
         `"${(d.ubicacion || locationName || 'Sede Local').replace(/"/g, '""')}"`,
+        ...(includeCredentialsInExport ? [
+          `"${(d.usuario || '—').replace(/"/g, '""')}"`,
+          `"${(d.clave || '—').replace(/"/g, '""')}"`
+        ] : []),
         d.mac,
         `"${resolveVendorByMac(d.mac, d.host, d.ip).replace(/"/g, '""')}"`,
         d.ping !== null ? d.ping : "—",
@@ -554,7 +604,7 @@ export default function NetworkAudit({
         d.segmento || "—",
         `"${(d.interfaz || "—").replace(/"/g, '""')}"`
       ].join(",");
-      csvContent += row + "\r\n";
+      csvContent += baseCols + "\r\n";
     });
 
     const encodedUri = encodeURI(csvContent);
@@ -584,14 +634,18 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
 
 ---
 
-## 🖥️ DETALLE DE HOSTS ACTIVOS ENCONTRADOS (CON DIRECCIÓN MAC Y UBICACIÓN)
+## 🖥️ DETALLE DE HOSTS ACTIVOS ENCONTRADOS (CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES)
 
-| Dirección IP | Nombre de Host / Estación | Ubicación Física | Dirección MAC | Fabricante (Filtro ARP) | Latencia | Estado |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-`;
+${includeCredentialsInExport
+  ? '| Dirección IP | Nombre de Host / Estación | Ubicación Física | Usuario | Clave | Dirección MAC | Fabricante (Filtro ARP) | Latencia | Estado |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n'
+  : '| Dirección IP | Nombre de Host / Estación | Ubicación Física | Dirección MAC | Fabricante (Filtro ARP) | Latencia | Estado |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n'}`;
 
     activeDevices.forEach(d => {
-      md += `| ${d.ip} | ${d.host} | ${d.ubicacion || locationName || 'Sede Local'} | \`${d.mac}\` | ${resolveVendorByMac(d.mac, d.host, d.ip)} | ${d.ping !== null ? `${d.ping} ms` : '—'} | ${d.estado} |\n`;
+      if (includeCredentialsInExport) {
+        md += `| ${d.ip} | ${d.host} | ${d.ubicacion || locationName || 'Sede Local'} | ${d.usuario || '—'} | ${d.clave || '—'} | \`${d.mac}\` | ${resolveVendorByMac(d.mac, d.host, d.ip)} | ${d.ping !== null ? `${d.ping} ms` : '—'} | ${d.estado} |\n`;
+      } else {
+        md += `| ${d.ip} | ${d.host} | ${d.ubicacion || locationName || 'Sede Local'} | \`${d.mac}\` | ${resolveVendorByMac(d.mac, d.host, d.ip)} | ${d.ping !== null ? `${d.ping} ms` : '—'} | ${d.estado} |\n`;
+      }
     });
 
     md += `\n*Nota: Reporte compilado en base a barrido de tramas ARP en Loopback de adaptadores de red de hardware disponibles.*`;
@@ -799,85 +853,89 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
         <body>
           <table>
             <colgroup>
-              <col style="width: 120px;" />
-              <col style="width: 140px;" />
-              <col style="width: 150px;" />
-              <col style="width: 170px;" />
-              <col style="width: 170px;" />
-              <col style="width: 90px;" />
+              <col style="width: 110px;" />
+              <col style="width: 130px;" />
+              <col style="width: 145px;" />
+              <col style="width: 110px;" />
+              <col style="width: 110px;" />
+              <col style="width: 155px;" />
+              <col style="width: 160px;" />
               <col style="width: 80px;" />
+              <col style="width: 75px;" />
             </colgroup>
 
             <!-- TOP CYAN ACCENT LINE (Identical to PDF header line) -->
             <tr>
-              <td colspan="7" class="accent-top-bar" bgcolor="#06b6d4" style="background-color: #06b6d4; height: 5px; padding: 0;"></td>
+              <td colspan="9" class="accent-top-bar" bgcolor="#06b6d4" style="background-color: #06b6d4; height: 5px; padding: 0;"></td>
             </tr>
 
             <!-- HEADER BAR (Identical to PDF top banner) -->
             <tr>
-              <td colspan="4" class="header-top" style="color: #64748b; font-size: 8pt; font-weight: bold; font-family: Helvetica, Arial, sans-serif;">SISTEMA DE MONITOREO DE RED - REDMONITOR</td>
-              <td colspan="3" class="header-top" align="right" style="text-align: right; color: #64748b; font-size: 8pt; font-weight: bold; font-family: Helvetica, Arial, sans-serif;">AUDITORÍA DE INFRAESTRUCTURA LAN</td>
+              <td colspan="5" class="header-top" style="color: #64748b; font-size: 8pt; font-weight: bold; font-family: Helvetica, Arial, sans-serif;">SISTEMA DE MONITOREO DE RED - REDMONITOR</td>
+              <td colspan="4" class="header-top" align="right" style="text-align: right; color: #64748b; font-size: 8pt; font-weight: bold; font-family: Helvetica, Arial, sans-serif;">AUDITORÍA DE INFRAESTRUCTURA LAN</td>
             </tr>
             <tr>
-              <td colspan="7" style="border-bottom: 1.5px solid #cbd5e1; height: 2px; padding: 0;"></td>
+              <td colspan="9" style="border-bottom: 1.5px solid #cbd5e1; height: 2px; padding: 0;"></td>
             </tr>
-            <tr><td colspan="7" style="height: 10px; padding: 0;"></td></tr>
+            <tr><td colspan="9" style="height: 10px; padding: 0;"></td></tr>
 
             <!-- MAIN TITLE & SUBTITLE (Identical to PDF Title) -->
             <tr>
-              <td colspan="7" class="main-title" style="font-size: 18pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">INFORME DE AUDITORÍA DE RED FÍSICA</td>
+              <td colspan="9" class="main-title" style="font-size: 18pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">INFORME DE AUDITORÍA DE RED FÍSICA</td>
             </tr>
             <tr>
-              <td colspan="7" class="main-subtitle" style="font-size: 10pt; color: #475569; font-family: Helvetica, Arial, sans-serif;">Sondeo y Validación de Interfaces Físicas, Direcciones MAC, Ubicación y Latencia LAN</td>
+              <td colspan="9" class="main-subtitle" style="font-size: 10pt; color: #475569; font-family: Helvetica, Arial, sans-serif;">Sondeo y Validación de Interfaces Físicas, Direcciones MAC, Credenciales, Ubicación y Latencia LAN</td>
             </tr>
-            <tr><td colspan="7" style="height: 12px; padding: 0;"></td></tr>
+            <tr><td colspan="9" style="height: 12px; padding: 0;"></td></tr>
 
             <!-- DUAL PANEL METADATA SECTION (Identical to PDF Cards) -->
             <tr>
-              <td colspan="4" class="panel-left-title" style="font-weight: bold; color: #475569; font-size: 8.5pt; border-top: 1px solid #cbd5e1; border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f8fafc; padding: 8px 12px; font-family: Helvetica, Arial, sans-serif;">SISTEMA / DETALLES DE AUDITORÍA</td>
-              <td colspan="3" class="panel-right-title" style="font-weight: bold; color: #087389; font-size: 9pt; border-top: 2px solid #06b6d4; border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4; background-color: #ecfefe; padding: 8px 12px; font-family: Helvetica, Arial, sans-serif;">SITIO / UBICACIÓN REGISTRADA</td>
+              <td colspan="5" class="panel-left-title" style="font-weight: bold; color: #475569; font-size: 8.5pt; border-top: 1px solid #cbd5e1; border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f8fafc; padding: 8px 12px; font-family: Helvetica, Arial, sans-serif;">SISTEMA / DETALLES DE AUDITORÍA</td>
+              <td colspan="4" class="panel-right-title" style="font-weight: bold; color: #087389; font-size: 9pt; border-top: 2px solid #06b6d4; border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4; background-color: #ecfefe; padding: 8px 12px; font-family: Helvetica, Arial, sans-serif;">SITIO / UBICACIÓN REGISTRADA</td>
             </tr>
             <tr>
-              <td colspan="4" class="panel-left-body" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f8fafc; font-size: 8pt; color: #0f172a; padding: 4px 12px; font-family: Helvetica, Arial, sans-serif;">Sonda: RedMonitor Sonda de Campo Local</td>
-              <td colspan="3" class="panel-right-body" style="border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4; background-color: #ecfefe; font-weight: bold; font-size: 11pt; color: #0f172a; padding: 6px 12px; font-family: Helvetica, Arial, sans-serif;">${displayLoc}</td>
+              <td colspan="5" class="panel-left-body" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f8fafc; font-size: 8pt; color: #0f172a; padding: 4px 12px; font-family: Helvetica, Arial, sans-serif;">Sonda: RedMonitor Sonda de Campo Local</td>
+              <td colspan="4" class="panel-right-body" style="border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4; background-color: #ecfefe; font-weight: bold; font-size: 11pt; color: #0f172a; padding: 6px 12px; font-family: Helvetica, Arial, sans-serif;">${displayLoc}</td>
             </tr>
             <tr>
-              <td colspan="4" class="panel-left-body" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f8fafc; font-size: 8pt; color: #0f172a; padding: 4px 12px; font-family: Helvetica, Arial, sans-serif;">ID Dispositivo: RED-MON-162BF909</td>
-              <td colspan="3" class="panel-right-bottom" style="border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4; border-bottom: 2px solid #06b6d4; background-color: #ecfefe; font-size: 8pt; color: #475569; padding: 4px 12px 8px 12px; font-family: Helvetica, Arial, sans-serif;">Verificación en campo físico activo</td>
+              <td colspan="5" class="panel-left-body" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f8fafc; font-size: 8pt; color: #0f172a; padding: 4px 12px; font-family: Helvetica, Arial, sans-serif;">ID Dispositivo: RED-MON-162BF909</td>
+              <td colspan="4" class="panel-right-bottom" style="border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4; border-bottom: 2px solid #06b6d4; background-color: #ecfefe; font-size: 8pt; color: #475569; padding: 4px 12px 8px 12px; font-family: Helvetica, Arial, sans-serif;">Verificación en campo físico activo</td>
             </tr>
             <tr>
-              <td colspan="4" class="panel-left-bottom" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; background-color: #f8fafc; font-size: 8pt; color: #0f172a; padding: 4px 12px 8px 12px; font-family: Helvetica, Arial, sans-serif;">Fecha/Hora: ${timestamp}</td>
-              <td colspan="3" style="height: 0; padding: 0; background-color: #ecfefe; border-bottom: 2px solid #06b6d4; border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4;"></td>
+              <td colspan="5" class="panel-left-bottom" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; background-color: #f8fafc; font-size: 8pt; color: #0f172a; padding: 4px 12px 8px 12px; font-family: Helvetica, Arial, sans-serif;">Fecha/Hora: ${timestamp}</td>
+              <td colspan="4" style="height: 0; padding: 0; background-color: #ecfefe; border-bottom: 2px solid #06b6d4; border-left: 6px solid #06b6d4; border-right: 2px solid #06b6d4;"></td>
             </tr>
-            <tr><td colspan="7" style="height: 14px; padding: 0;"></td></tr>
+            <tr><td colspan="9" style="height: 14px; padding: 0;"></td></tr>
 
             <!-- EXECUTIVE SUMMARY CARDS (Identical to PDF Resumen Panel) -->
             <tr>
-              <td colspan="7" class="summary-title" style="font-size: 11pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">RESUMEN EJECUTIVO DE SEGURIDAD</td>
+              <td colspan="9" class="summary-title" style="font-size: 11pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">RESUMEN EJECUTIVO DE SEGURIDAD</td>
             </tr>
             <tr>
-              <td colspan="2" align="center" style="border-top: 1px solid #bae6fd; border-left: 1px solid #bae6fd; background-color: #ffffff; font-size: 8pt; color: #64748b; padding: 10px 12px 4px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">TOTAL HOSTS ACTIVOS</td>
-              <td colspan="2" align="center" style="border-top: 1px solid #bae6fd; background-color: #ffffff; font-size: 8pt; color: #64748b; padding: 10px 12px 4px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">LATENCIA MEDIA LAN</td>
+              <td colspan="3" align="center" style="border-top: 1px solid #bae6fd; border-left: 1px solid #bae6fd; background-color: #ffffff; font-size: 8pt; color: #64748b; padding: 10px 12px 4px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">TOTAL HOSTS ACTIVOS</td>
+              <td colspan="3" align="center" style="border-top: 1px solid #bae6fd; background-color: #ffffff; font-size: 8pt; color: #64748b; padding: 10px 12px 4px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">LATENCIA MEDIA LAN</td>
               <td colspan="3" align="center" style="border-top: 1px solid #bae6fd; border-right: 1px solid #bae6fd; background-color: #ffffff; font-size: 8pt; color: #64748b; padding: 10px 12px 4px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">NIVEL DE SEGURIDAD GENERAL</td>
             </tr>
             <tr>
-              <td colspan="2" align="center" style="border-bottom: 1px solid #bae6fd; border-left: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; color: #0b1120; padding: 4px 12px 10px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.count} Dispositivos</td>
-              <td colspan="2" align="center" style="border-bottom: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; padding: 4px 12px 10px 12px; color: ${totals.avgLatency > 50 ? '#d97706' : '#059669'}; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.avgLatency} ms</td>
+              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; border-left: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; color: #0b1120; padding: 4px 12px 10px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.count} Dispositivos</td>
+              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; padding: 4px 12px 10px 12px; color: ${totals.avgLatency > 50 ? '#d97706' : '#059669'}; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.avgLatency} ms</td>
               <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; border-right: 1px solid #bae6fd; background-color: #ffffff; font-size: 14pt; font-weight: bold; padding: 4px 12px 10px 12px; color: ${totals.score < 80 ? '#d97706' : '#059669'}; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.score}% - ${totals.rank.split('(')[0]}</td>
             </tr>
-            <tr><td colspan="7" style="height: 14px; padding: 0;"></td></tr>
+            <tr><td colspan="9" style="height: 14px; padding: 0;"></td></tr>
 
             <!-- DATA TABLE SECTION TITLE -->
             <tr>
-              <td colspan="7" class="table-header-title" style="font-size: 11pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">DIRECCIONES IP SONDEADAS CON DIRECCIÓN MAC Y UBICACIÓN ASOCIADA</td>
+              <td colspan="9" class="table-header-title" style="font-size: 11pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">DIRECCIONES IP SONDEADAS CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES DE ACCESO</td>
             </tr>
-            <tr><td colspan="7" style="height: 4px; padding: 0;"></td></tr>
+            <tr><td colspan="9" style="height: 4px; padding: 0;"></td></tr>
 
             <!-- DATA TABLE HEADERS (Identical to PDF Header colors & typography) -->
             <tr>
               <th align="left" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: left; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">DIRECCIÓN IP</th>
               <th align="left" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: left; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">DIRECCIÓN MAC</th>
               <th align="left" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: left; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">UBICACIÓN FÍSICA</th>
+              <th align="left" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: left; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">USUARIO</th>
+              <th align="left" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: left; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">CLAVE</th>
               <th align="left" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: left; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">FABRICANTE NIC</th>
               <th align="left" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: left; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">ESTACIÓN / HOST</th>
               <th align="center" bgcolor="#0b1120" style="background-color: #0b1120; color: #ffffff; font-weight: bold; font-size: 8pt; text-align: center; border: 1px solid #1e293b; padding: 8px 10px; font-family: Helvetica, Arial, sans-serif;">LATENCIA</th>
@@ -908,12 +966,16 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
         const statusBgHex = isOk ? '#d1fae5' : '#fef3c7';
         const statusTextHex = isOk ? '#059669' : '#d97706';
         const statusLabel = isOk ? 'OK' : 'WARN';
+        const userCell = includeCredentialsInExport ? (device.usuario || '—') : 'Oculto';
+        const passCell = includeCredentialsInExport ? (device.clave || '—') : '••••••';
 
         html += `
             <tr style="${bgStyle}">
               <td bgcolor="${rowBgHex}" style="mso-number-format:'\\@'; border: 1px solid #cbd5e1; font-size: 8pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; color: #006699; font-weight: bold;">${device.ip}</td>
               <td bgcolor="${rowBgHex}" style="mso-number-format:'\\@'; border: 1px solid #cbd5e1; font-size: 8pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; color: #334155; font-weight: bold;">${device.mac}</td>
               <td bgcolor="${rowBgHex}" style="mso-number-format:'\\@'; border: 1px solid #cbd5e1; font-size: 8pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; color: #d97706; font-weight: bold;">${device.ubicacion || locationName || 'Sede Local'}</td>
+              <td bgcolor="${rowBgHex}" style="mso-number-format:'\\@'; border: 1px solid #cbd5e1; font-size: 8pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; color: #0f172a; font-weight: bold;">${userCell}</td>
+              <td bgcolor="${rowBgHex}" style="mso-number-format:'\\@'; border: 1px solid #cbd5e1; font-size: 8pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; color: #334155;">${passCell}</td>
               <td bgcolor="${rowBgHex}" style="border: 1px solid #cbd5e1; font-size: 7.5pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; color: ${manufacturerColor}; font-weight: ${manufacturerWeight};">${manufacturer}</td>
               <td bgcolor="${rowBgHex}" style="border: 1px solid #cbd5e1; font-size: 7.5pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; font-weight: bold; color: #0b1120;">${device.host}</td>
               <td bgcolor="${rowBgHex}" align="center" style="border: 1px solid #cbd5e1; font-size: 8pt; padding: 6px 10px; font-family: Helvetica, Arial, sans-serif; font-weight: bold; color: ${latencyColor}; text-align: center;">${latencyText}</td>
@@ -923,26 +985,26 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
       });
 
       html += `
-            <tr><td colspan="7" style="height: 15px; padding: 0;"></td></tr>
+            <tr><td colspan="9" style="height: 15px; padding: 0;"></td></tr>
 
             <!-- DECLARATION BOX (Identical to PDF Declaration Box) -->
             <tr>
-              <td colspan="7" class="declaration-title" style="font-weight: bold; font-size: 8.5pt; color: #0f172a; border-top: 1px solid #cbd5e1; border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f1f5f9; padding: 10px 12px; font-family: Helvetica, Arial, sans-serif;">DECLARACIÓN DE VALIDACIÓN Y CONTROL DE AUDITORÍA</td>
+              <td colspan="9" class="declaration-title" style="font-weight: bold; font-size: 8.5pt; color: #0f172a; border-top: 1px solid #cbd5e1; border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f1f5f9; padding: 10px 12px; font-family: Helvetica, Arial, sans-serif;">DECLARACIÓN DE VALIDACIÓN Y CONTROL DE AUDITORÍA</td>
             </tr>
             <tr>
-              <td colspan="7" class="declaration-body" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f1f5f9; font-size: 8pt; color: #475569; padding: 4px 12px; font-family: Helvetica, Arial, sans-serif;">El presente reporte describe el estado actual de los dispositivos activos en la red LAN local y sus ubicaciones físicas registradas.</td>
+              <td colspan="9" class="declaration-body" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; background-color: #f1f5f9; font-size: 8pt; color: #475569; padding: 4px 12px; font-family: Helvetica, Arial, sans-serif;">El presente reporte describe el estado actual de los dispositivos activos en la red LAN local y sus ubicaciones físicas registradas.</td>
             </tr>
             <tr>
-              <td colspan="7" class="declaration-bottom" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; background-color: #f1f5f9; font-size: 8pt; color: #475569; padding: 4px 12px 10px 12px; font-family: Helvetica, Arial, sans-serif;">Las asignaciones MAC-IP fueron recolectadas a través del protocolo ARP nativo de los adaptadores activos.</td>
+              <td colspan="9" class="declaration-bottom" style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; background-color: #f1f5f9; font-size: 8pt; color: #475569; padding: 4px 12px 10px 12px; font-family: Helvetica, Arial, sans-serif;">Las asignaciones MAC-IP fueron recolectadas a través del protocolo ARP nativo de los adaptadores activos.</td>
             </tr>
-            <tr><td colspan="7" style="height: 16px; padding: 0;"></td></tr>
+            <tr><td colspan="9" style="height: 16px; padding: 0;"></td></tr>
 
             <!-- FOOTER (Identical to PDF Footer) -->
             <tr>
-              <td colspan="7" class="footer-text-center" align="center" style="text-align: center; font-size: 8pt; color: #64748b; font-family: Helvetica, Arial, sans-serif;">RedMonitor — Reporte de Auditoría LAN  |  Generación: ${timestamp}</td>
+              <td colspan="9" class="footer-text-center" align="center" style="text-align: center; font-size: 8pt; color: #64748b; font-family: Helvetica, Arial, sans-serif;">RedMonitor — Reporte de Auditoría LAN  |  Generación: ${timestamp}</td>
             </tr>
             <tr>
-              <td colspan="7" class="footer-author" align="center" style="text-align: center; font-size: 8pt; color: #334155; font-weight: bold; font-family: Helvetica, Arial, sans-serif;">Diseñado y programado por ASNEIDER ZAPATA</td>
+              <td colspan="9" class="footer-author" align="center" style="text-align: center; font-size: 8pt; color: #334155; font-weight: bold; font-family: Helvetica, Arial, sans-serif;">Diseñado y programado por ASNEIDER ZAPATA</td>
             </tr>
           </table>
         </body>
@@ -974,7 +1036,7 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
     await new Promise(r => setTimeout(r, 40));
     try {
       const doc = new jsPDF({
-        orientation: 'portrait',
+        orientation: 'landscape',
         unit: 'mm',
         format: 'a4'
       });
@@ -986,256 +1048,254 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
       const textColorPrimary = [15, 23, 42]; 
       const textColorSecondary = [71, 85, 105]; 
       const lightBg = [248, 250, 252]; 
-      const borderLineColor = [226, 232, 240]; 
+      const pageW = 297;
 
       const drawHeader = (pageNo: number) => {
         doc.setFillColor(accentColor[0], accentColor[1], accentColor[2]);
-        doc.rect(0, 0, 210, 4, 'F');
+        doc.rect(0, 0, pageW, 4, 'F');
 
         doc.setFont('Helvetica', 'bold');
         doc.setFontSize(8);
         doc.setTextColor(100, 116, 139); 
         doc.text("SISTEMA DE MONITOREO DE RED - REDMONITOR", 10, 10);
-        doc.text("AUDITORÍA DE INFRAESTRUCTURA LAN", 200, 10, { align: 'right' });
+        doc.text("AUDITORÍA DE INFRAESTRUCTURA LAN", pageW - 10, 10, { align: 'right' });
 
         doc.setDrawColor(203, 213, 225); 
         doc.setLineWidth(0.3);
-        doc.line(10, 12, 200, 12);
+        doc.line(10, 12, pageW - 10, 12);
       };
 
       const drawFooter = (pageNo: number) => {
         doc.setDrawColor(226, 232, 240);
         doc.setLineWidth(0.2);
-        doc.line(10, 281, 200, 281);
+        doc.line(10, 198, pageW - 10, 198);
 
         doc.setFont('Helvetica', 'normal');
         doc.setFontSize(7.5);
         doc.setTextColor(100, 116, 139); 
-        doc.text("RedMonitor — Reporte de Auditoría LAN", 10, 285.5);
-        doc.text(`Generación: ${new Date().toLocaleString('es-ES')}`, 10, 289);
+        doc.text("RedMonitor — Reporte de Auditoría LAN", 10, 202.5);
+        doc.text(`Generación: ${new Date().toLocaleString('es-ES')}`, 10, 206);
 
         doc.setFont('Helvetica', 'bold');
         doc.setFontSize(7.5);
         doc.setTextColor(51, 65, 85); 
-        doc.text("Diseñado y programado por ASNEIDER ZAPATA", 105, 287, { align: 'center' });
+        doc.text("Diseñado y programado por ASNEIDER ZAPATA", pageW / 2, 204, { align: 'center' });
 
         doc.setFont('Helvetica', 'normal');
         doc.setFontSize(7.5);
         doc.setTextColor(148, 163, 184); 
-        doc.text(`Página ${pageNo}`, 200, 287, { align: 'right' });
+        doc.text(`Página ${pageNo}`, pageW - 10, 204, { align: 'right' });
       };
 
       let pageCount = 1;
       drawHeader(pageCount);
 
       doc.setFont('Helvetica', 'bold');
-      doc.setFontSize(18);
+      doc.setFontSize(17);
       doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text("INFORME DE AUDITORÍA DE RED FÍSICA", 10, 22);
+      doc.text("INFORME DE AUDITORÍA DE RED FÍSICA", 10, 21);
 
       doc.setFont('Helvetica', 'normal');
-      doc.setFontSize(10);
+      doc.setFontSize(9.5);
       doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
-      doc.text("Sondeo y Validación de Interfaces Físicas, Direcciones MAC y Latencia LAN", 10, 27);
+      doc.text("Sondeo y Validación de Interfaces Físicas, Direcciones MAC, Credenciales de Acceso y Latencia LAN", 10, 26);
 
-      // Redesigned Dual-Panel Metadata Section for maximum visibility and zero encoding issues
       // Panel 1: Sonda & Technical Details (Left)
-      doc.setFillColor(248, 250, 252); // soft slate background
-      doc.rect(10, 31, 92, 22, 'F');
+      doc.setFillColor(248, 250, 252);
+      doc.rect(10, 30, 135, 21, 'F');
       doc.setDrawColor(226, 232, 240);
       doc.setLineWidth(0.25);
-      doc.rect(10, 31, 92, 22, 'S');
+      doc.rect(10, 30, 135, 21, 'S');
 
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(7.5);
       doc.setTextColor(71, 85, 105);
-      doc.text("SISTEMA / DETALLES DE AUDITORÍA", 14, 36);
+      doc.text("SISTEMA / DETALLES DE AUDITORÍA", 14, 35);
       
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(15, 23, 42);
-      doc.text(`Sonda: RedMonitor Sonda de Campo Local`, 14, 41.5);
-      doc.text(`ID Dispositivo: RED-MON-162BF909`, 14, 45.5);
-      doc.text(`Fecha/Hora: ${new Date().toLocaleString('es-ES')}`, 14, 49.5);
+      doc.text(`Sonda: RedMonitor Sonda de Campo Local`, 14, 40);
+      doc.text(`ID Dispositivo: RED-MON-162BF909`, 14, 44);
+      doc.text(`Fecha/Hora: ${new Date().toLocaleString('es-ES')}`, 14, 48);
 
-      // Panel 2: UBICACIÓN Y SEDE DE REGISTRO (Right) - Highly prominent with cyan accent
-      doc.setFillColor(236, 254, 255); // very light cyan background (cyan-50)
-      doc.rect(106, 31, 94, 22, 'F');
-      doc.setDrawColor(6, 182, 212); // cyan-500 accent color border
-      doc.setLineWidth(0.5); // thicker border for accent
-      doc.rect(106, 31, 94, 22, 'S');
+      // Panel 2: UBICACIÓN Y SEDE DE REGISTRO (Right)
+      doc.setFillColor(236, 254, 255);
+      doc.rect(150, 30, 137, 21, 'F');
+      doc.setDrawColor(6, 182, 212);
+      doc.setLineWidth(0.5);
+      doc.rect(150, 30, 137, 21, 'S');
 
-      // Decorative cyan side bar
       doc.setFillColor(6, 182, 212);
-      doc.rect(106, 31, 2.5, 22, 'F'); // draw a nice left vertical line accent
+      doc.rect(150, 30, 2.5, 21, 'F');
 
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(8);
-      doc.setTextColor(8, 115, 137); // deep cyan/teal for text label
-      doc.text("SITIO / UBICACIÓN REGISTRADA", 111, 36.5);
+      doc.setTextColor(8, 115, 137);
+      doc.text("SITIO / UBICACIÓN REGISTRADA", 156, 35.5);
 
-      // Render the locationName prominently in uppercase
       const displayLoc = (locationName || 'Sede Local / No Registrada').trim().toUpperCase();
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(10.5);
-      doc.setTextColor(15, 23, 42); // deep dark text for ultimate contrast
-      doc.text(displayLoc, 111, 44);
+      doc.setTextColor(15, 23, 42);
+      doc.text(displayLoc.slice(0, 48), 156, 42.5);
 
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(71, 85, 105);
-      doc.text("Verificación en campo físico activo", 111, 48.5);
+      doc.text("Verificación en campo físico activo", 156, 47.5);
 
       doc.setFont('Helvetica', 'bold');
-      doc.setFontSize(11);
+      doc.setFontSize(10.5);
       doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text("RESUMEN EJECUTIVO DE SEGURIDAD", 10, 56);
+      doc.text("RESUMEN EJECUTIVO DE SEGURIDAD", 10, 58);
 
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(186, 230, 253); 
       doc.setLineWidth(0.3);
-      doc.rect(10, 59, 190, 24, 'F');
-      doc.rect(10, 59, 190, 24, 'S');
+      doc.rect(10, 61, 277, 19, 'F');
+      doc.rect(10, 61, 277, 19, 'S');
 
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
-      doc.text("TOTAL HOSTS ACTIVOS", 15, 66);
-      doc.setFont('Helvetica', 'bold');
-      doc.setFontSize(15);
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text(`${totals.count} Dispositivos`, 15, 75);
-
-      doc.setFont('Helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
-      doc.text("LATENCIA MEDIA LAN", 80, 66);
-      doc.setFont('Helvetica', 'bold');
-      doc.setFontSize(15);
-      doc.setTextColor(totals.avgLatency > 50 ? warningColor[0] : successColor[0], totals.avgLatency > 50 ? warningColor[1] : successColor[1], totals.avgLatency > 50 ? warningColor[2] : successColor[2]);
-      doc.text(`${totals.avgLatency} ms`, 80, 75);
-
-      doc.setFont('Helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
-      doc.text("NIVEL DE SEGURIDAD GENERAL", 135, 66);
+      doc.text("TOTAL HOSTS ACTIVOS", 16, 67);
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(14);
-      doc.setTextColor(totals.score < 80 ? warningColor[0] : successColor[0], totals.score < 80 ? warningColor[1] : successColor[1], totals.score < 80 ? warningColor[2] : successColor[2]);
-      doc.text(`${totals.score}% - ${totals.rank.split('(')[0]}`, 135, 75);
-
-      doc.setFont('Helvetica', 'bold');
-      doc.setFontSize(11);
       doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text("DIRECCIONES IP SONDEADAS CON DIRECCIÓN MAC ASOCIADA", 10, 92);
+      doc.text(`${totals.count} Dispositivos`, 16, 75);
 
-      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.rect(10, 96, 190, 8, 'F');
+      doc.setFont('Helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
+      doc.text("LATENCIA MEDIA LAN", 110, 67);
+      doc.setFont('Helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.setTextColor(totals.avgLatency > 50 ? warningColor[0] : successColor[0], totals.avgLatency > 50 ? warningColor[1] : successColor[1], totals.avgLatency > 50 ? warningColor[2] : successColor[2]);
+      doc.text(`${totals.avgLatency} ms`, 110, 75);
+
+      doc.setFont('Helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
+      doc.text("NIVEL DE SEGURIDAD GENERAL", 195, 67);
+      doc.setFont('Helvetica', 'bold');
+      doc.setFontSize(13.5);
+      doc.setTextColor(totals.score < 80 ? warningColor[0] : successColor[0], totals.score < 80 ? warningColor[1] : successColor[1], totals.score < 80 ? warningColor[2] : successColor[2]);
+      doc.text(`${totals.score}% - ${totals.rank.split('(')[0]}`, 195, 75);
 
       doc.setFont('Helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.setTextColor(255, 255, 255);
-      doc.text("DIRECCIÓN IP", 12, 101.5);
-      doc.text("DIRECCIÓN MAC", 33, 101.5);
-      doc.text("UBICACIÓN FÍSICA", 68, 101.5);
-      doc.text("FABRICANTE NIC", 105, 101.5);
-      doc.text("ESTACIÓN / HOST", 142, 101.5);
-      doc.text("LATENCIA", 168, 101.5);
-      doc.text("ESTADO", 184, 101.5);
+      doc.setFontSize(10.5);
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.text("DIRECCIONES IP SONDEADAS CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES", 10, 88);
 
-      let y = 104;
+      const drawTableHeader = (headerY: number) => {
+        doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+        doc.rect(10, headerY, 277, 8, 'F');
+        doc.setFont('Helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text("DIRECCIÓN IP", 12, headerY + 5.2);
+        doc.text("DIRECCIÓN MAC", 40, headerY + 5.2);
+        doc.text("UBICACIÓN FÍSICA", 74, headerY + 5.2);
+        doc.text("USUARIO", 118, headerY + 5.2);
+        doc.text("CLAVE", 147, headerY + 5.2);
+        doc.text("FABRICANTE NIC", 176, headerY + 5.2);
+        doc.text("ESTACIÓN / HOST", 214, headerY + 5.2);
+        doc.text("LATENCIA", 254, headerY + 5.2);
+        doc.text("ESTADO", 273, headerY + 5.2);
+      };
+
+      drawTableHeader(91);
+
+      let y = 99;
       activeDevices.forEach((device, index) => {
         const isAlternate = index % 2 === 1;
         if (isAlternate) {
           doc.setFillColor(lightBg[0], lightBg[1], lightBg[2]);
-          doc.rect(10, y, 190, 7.5, 'F');
+          doc.rect(10, y, 277, 7.5, 'F');
         } else {
           doc.setFillColor(255, 255, 255);
         }
 
         doc.setDrawColor(241, 245, 249);
         doc.setLineWidth(0.15);
-        doc.line(10, y + 7.5, 200, y + 7.5);
+        doc.line(10, y + 7.5, 287, y + 7.5);
 
         doc.setFont('Helvetica', 'bold');
-        doc.setFontSize(8);
+        doc.setFontSize(7.5);
         doc.setTextColor(0, 102, 153); 
         doc.text(device.ip, 12, y + 4.8);
 
         doc.setFont('Helvetica', 'bold');
-        doc.setFontSize(8);
+        doc.setFontSize(7.5);
         doc.setTextColor(51, 65, 85); 
-        doc.text(device.mac, 35, y + 4.8);
+        doc.text(device.mac, 40, y + 4.8);
 
         const rawLoc = device.ubicacion || locationName || 'Sede Local';
-        let deviceLoc = rawLoc.length > 26 ? rawLoc.substring(0, 24) + '...' : rawLoc;
+        const deviceLoc = rawLoc.length > 26 ? rawLoc.substring(0, 24) + '...' : rawLoc;
         doc.setFont('Helvetica', 'bold');
         doc.setFontSize(7.5);
         doc.setTextColor(217, 119, 6);
-        doc.text(deviceLoc, 68, y + 4.8);
+        doc.text(deviceLoc, 74, y + 4.8);
+
+        const userStr = includeCredentialsInExport ? (device.usuario || '—') : 'Oculto';
+        const passStr = includeCredentialsInExport ? (device.clave || '—') : '••••••';
+        doc.setFont('Helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(userStr.slice(0, 16), 118, y + 4.8);
+        doc.setFont('Helvetica', 'normal');
+        doc.setTextColor(71, 85, 105);
+        doc.text(passStr.slice(0, 16), 147, y + 4.8);
 
         const manufacturerRaw = resolveVendorByMac(device.mac, device.host, device.ip);
-        let manufacturer = manufacturerRaw.length > 20 ? manufacturerRaw.substring(0, 18) + '...' : manufacturerRaw;
+        const manufacturer = manufacturerRaw.length > 22 ? manufacturerRaw.substring(0, 20) + '...' : manufacturerRaw;
         doc.setFont('Helvetica', 'normal');
         doc.setFontSize(7.5);
         doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
-        doc.text(manufacturer, 105, y + 4.8);
+        doc.text(manufacturer, 176, y + 4.8);
 
-        let friendlyHostName = device.host.length > 18 ? device.host.substring(0, 16) + '...' : device.host;
+        const friendlyHostName = device.host.length > 22 ? device.host.substring(0, 20) + '...' : device.host;
         doc.setFont('Helvetica', 'bold');
         doc.setFontSize(7.5);
         doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-        doc.text(friendlyHostName, 142, y + 4.8);
+        doc.text(friendlyHostName, 214, y + 4.8);
 
         doc.setFont('Helvetica', 'bold');
-        doc.setFontSize(8);
+        doc.setFontSize(7.5);
         doc.setTextColor(device.ping && device.ping > 100 ? warningColor[0] : successColor[0], device.ping && device.ping > 100 ? warningColor[1] : successColor[1], device.ping && device.ping > 100 ? warningColor[2] : successColor[2]);
         const pingLabel = device.ping !== null ? `${device.ping} ms` : '—';
-        doc.text(pingLabel, 168, y + 4.8);
+        doc.text(pingLabel, 254, y + 4.8);
 
         if (device.estado === 'OK') {
           doc.setFillColor(209, 250, 229); 
-          doc.rect(182, y + 1.5, 12, 4.5, 'F');
+          doc.rect(272, y + 1.5, 12, 4.5, 'F');
           doc.setFont('Helvetica', 'bold');
           doc.setFontSize(7);
           doc.setTextColor(5, 150, 105); 
-          doc.text("OK", 188, y + 4.7, { align: 'center' });
+          doc.text("OK", 278, y + 4.7, { align: 'center' });
         } else {
           doc.setFillColor(254, 243, 199); 
-          doc.rect(182, y + 1.5, 12, 4.5, 'F');
+          doc.rect(272, y + 1.5, 12, 4.5, 'F');
           doc.setFont('Helvetica', 'bold');
           doc.setFontSize(7);
           doc.setTextColor(217, 119, 6); 
-          doc.text("WARN", 188, y + 4.7, { align: 'center' });
+          doc.text("WARN", 278, y + 4.7, { align: 'center' });
         }
 
         y += 7.5;
 
-        if (y > 265) {
+        if (y > 186) {
           drawFooter(pageCount);
           doc.addPage();
           pageCount += 1;
           drawHeader(pageCount);
-
-          doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-          doc.rect(10, 18, 190, 8, 'F');
-
-          doc.setFont('Helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(255, 255, 255);
-          doc.text("DIRECCIÓN IP", 12, 23.5);
-          doc.text("DIRECCIÓN MAC", 35, 23.5);
-          doc.text("UBICACIÓN FÍSICA", 68, 23.5);
-          doc.text("FABRICANTE NIC", 105, 23.5);
-          doc.text("ESTACIÓN / HOST", 142, 23.5);
-          doc.text("LATENCIA", 168, 23.5);
-          doc.text("ESTADO", 184, 23.5);
-
+          drawTableHeader(18);
           y = 26; 
         }
       });
 
-      if (y > 245) {
+      if (y > 168) {
         drawFooter(pageCount);
         doc.addPage();
         pageCount += 1;
@@ -1244,9 +1304,9 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
       }
 
       doc.setFillColor(241, 245, 249);
-      doc.rect(10, y + 6, 190, 22, 'F');
+      doc.rect(10, y + 6, 277, 21, 'F');
       doc.setDrawColor(226, 232, 240);
-      doc.rect(10, y + 6, 190, 22, 'S');
+      doc.rect(10, y + 6, 277, 21, 'S');
 
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(8.5);
@@ -1256,7 +1316,7 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
-      const note1 = "El presente reporte describe el estado actual de los dispositivos activos en la red LAN local.";
+      const note1 = "El presente reporte describe el estado actual de los dispositivos activos en la red LAN local y sus credenciales registradas.";
       const note2 = "Las asignaciones MAC-IP fueron recolectadas a través del protocolo ARP nativo de los adaptadores activos.";
       doc.text(note1, 14, y + 17);
       doc.text(note2, 14, y + 21);
@@ -1277,7 +1337,54 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
 
   return (
     <div className="space-y-4" id="network-audit-view">
-      
+      {/* SUB-NAVEGACIÓN DE AUDITORÍAS DE RED Y PLANO ARQUITECTÓNICO */}
+      <div className="bg-[#0B1120]/80 border border-slate-800/80 p-1.5 rounded-lg flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('audit')}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubTab === 'audit'
+                ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>Auditoría, Credenciales y Reportes</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('floorplan')}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubTab === 'floorplan'
+                ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>Plano Arquitectónico y Convenciones</span>
+          </button>
+        </div>
+
+        <div className="px-2.5 py-1 text-[10px] font-mono text-slate-400 flex items-center gap-2">
+          <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+          <span className="tabular-nums">
+            {devices.filter((d) => Boolean(d.usuario || d.clave)).length} / {devices.length} con credenciales
+          </span>
+        </div>
+      </div>
+
+      {activeSubTab === 'floorplan' && (
+        <ArchitecturalFloorPlan
+          devices={devices}
+          locationName={locationName}
+          onAddLog={onAddLog}
+          onUpdateDeviceLocation={onUpdateDeviceLocation}
+        />
+      )}
+
+      {activeSubTab === 'audit' && (
+        <>
       {/* LOCALIZACIÓN DE LA AUDITORÍA - INTERACTIVA POST-ESCANEO */}
       {!isEditingAuditLocation ? (
         <div className="bg-gradient-to-r from-amber-500/10 via-[#0f172a] to-[#0f172a] border border-amber-500/30 p-3.5 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs shadow-inner">
@@ -1897,34 +2004,67 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
 
 
       {/* FILTER CONTROLS BAR */}
-      <div className="bg-slate-900/30 p-3 rounded-md border border-slate-800/50 flex flex-col sm:flex-row items-center gap-3 justify-between">
+      <div className="bg-slate-900/30 p-3 rounded-md border border-slate-800/50 flex flex-col lg:flex-row items-stretch lg:items-center gap-3 justify-between">
         
         {/* Search Field */}
-        <div className="relative w-full sm:max-w-xs">
+        <div className="relative w-full lg:max-w-xs">
           <Search className="absolute left-2.5 top-2 h-4 w-4 text-slate-500 pointer-events-none" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por IP, MAC o Host..."
+            placeholder="Buscar por IP, MAC, Host o Usuario..."
             className="w-full bg-slate-950 text-slate-200 border border-slate-800/50 rounded pl-8 pr-3 py-1.5 text-xs font-semibold focus:outline-hidden focus:border-cyan-500 font-sans"
           />
         </div>
 
-        {/* Subnet Segment Selector */}
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <Sliders className="h-4 w-4 text-slate-500 shrink-0" />
-          <span className="text-[10px] text-slate-500 font-bold uppercase font-mono">Filtro de Segmento:</span>
-          <select
-            value={filterSegment}
-            onChange={(e) => setFilterSegment(e.target.value)}
-            className="bg-slate-950 border border-slate-800/50 text-slate-350 rounded px-2.5 py-1 text-xs font-semibold focus:outline-hidden focus:border-cyan-500"
+        <div className="flex flex-wrap items-center gap-2 justify-between lg:justify-end">
+          {/* Credentials visibility & export toggles */}
+          <button
+            type="button"
+            onClick={() => setShowPasswords(v => !v)}
+            className={`px-2.5 py-1.5 rounded border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              showPasswords
+                ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+            }`}
+            title="Mostrar u ocultar las claves registradas en la tabla de auditoría"
           >
-            <option value="all">Ver Todos los Segmentos</option>
-            {activeSegments.map(seg => (
-              <option key={seg} value={seg}>{seg}</option>
-            ))}
-          </select>
+            {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            <span>{showPasswords ? 'Ocultar Claves' : 'Mostrar Claves'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIncludeCredentialsInExport(v => !v)}
+            className={`px-2.5 py-1.5 rounded border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              includeCredentialsInExport
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+            }`}
+            title="Controla si las columnas Usuario y Clave se incluyen al exportar a PDF, Excel, CSV, JSON o Markdown"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>
+              {includeCredentialsInExport ? 'Incluir Usuario/Clave en Reportes: SÍ' : 'Incluir Usuario/Clave en Reportes: NO'}
+            </span>
+          </button>
+
+          {/* Subnet Segment Selector */}
+          <div className="flex items-center gap-2">
+            <Sliders className="h-4 w-4 text-slate-500 shrink-0" />
+            <span className="text-[10px] text-slate-500 font-bold uppercase font-mono whitespace-nowrap">Segmento:</span>
+            <select
+              value={filterSegment}
+              onChange={(e) => setFilterSegment(e.target.value)}
+              className="bg-slate-950 border border-slate-800/50 text-slate-350 rounded px-2.5 py-1 text-xs font-semibold focus:outline-hidden focus:border-cyan-500"
+            >
+              <option value="all">Ver Todos los Segmentos</option>
+              {activeSegments.map(seg => (
+                <option key={seg} value={seg}>{seg}</option>
+              ))}
+            </select>
+          </div>
         </div>
 
       </div>
@@ -1939,6 +2079,8 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
                 <th className="p-3">Dirección IP</th>
                 <th className="p-3">Dirección MAC</th>
                 <th className="p-3">Ubicación Física</th>
+                <th className="p-3">Usuario</th>
+                <th className="p-3">Clave</th>
                 <th className="p-3">Fabricante Resolución (ARP)</th>
                 <th className="p-3">Host / Estación</th>
                 <th className="p-3">Ping Latencia</th>
@@ -1949,7 +2091,7 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
             <tbody className="divide-y divide-slate-800/30 font-sans text-xs text-slate-300">
               {filteredDevices.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-10 text-center text-slate-500 italic max-w-sm">
+                  <td colSpan={11} className="p-10 text-center text-slate-500 italic max-w-sm">
                     No se encontraron dispositivos activos que coincidan con la búsqueda. Intente realizar un escáner de red para poblar la tabla.
                   </td>
                 </tr>
@@ -2049,7 +2191,101 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
                         )}
                       </td>
 
+                      {/* USUARIO DEL DISPOSITIVO */}
+                      <td className="p-3 font-mono">
+                        {editingCredsDeviceId === d.id ? (
+                          <div className="flex items-center gap-1 min-w-[140px]">
+                            <User className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingUsuarioText}
+                              onChange={(e) => setEditingUsuarioText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleSaveDeviceCreds(d);
+                                else if (e.key === 'Escape') setEditingCredsDeviceId(null);
+                              }}
+                              placeholder="Ej: admin"
+                              className="bg-slate-950 text-cyan-200 border border-cyan-500/60 rounded px-2 py-1 text-xs font-mono focus:outline-hidden focus:border-cyan-400 w-full shadow-inner"
+                            />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditingCreds(d)}
+                            className="bg-slate-950/80 hover:bg-slate-900 px-2.5 py-1 rounded text-[11px] text-cyan-300 border border-slate-800 hover:border-cyan-500/50 flex items-center gap-1.5 w-fit font-mono cursor-pointer transition-all group"
+                            title="Haga clic para asignar o editar el usuario de acceso del dispositivo"
+                          >
+                            <User className="h-3 w-3 text-cyan-400 shrink-0" />
+                            <span className={d.usuario ? 'text-cyan-200' : 'text-slate-500 italic'}>
+                              {d.usuario || 'Asignar usuario'}
+                            </span>
+                            <Pencil className="h-2.5 w-2.5 text-cyan-400/60 opacity-0 group-hover:opacity-100 transition-opacity" />
+                          </button>
+                        )}
+                      </td>
 
+                      {/* CLAVE DEL DISPOSITIVO */}
+                      <td className="p-3 font-mono">
+                        {editingCredsDeviceId === d.id ? (
+                          <div className="flex items-center gap-1 min-w-[200px]">
+                            <div className="relative flex-1">
+                              <input
+                                type={revealEditingClave ? 'text' : 'password'}
+                                value={editingClaveText}
+                                onChange={(e) => setEditingClaveText(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveDeviceCreds(d);
+                                  else if (e.key === 'Escape') setEditingCredsDeviceId(null);
+                                }}
+                                placeholder="Clave..."
+                                className="bg-slate-950 text-amber-200 border border-amber-500/60 rounded pl-2 pr-7 py-1 text-xs font-mono focus:outline-hidden focus:border-amber-400 w-full shadow-inner"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setRevealEditingClave(v => !v)}
+                                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                                title={revealEditingClave ? 'Ocultar clave' : 'Ver clave'}
+                              >
+                                {revealEditingClave ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveDeviceCreds(d)}
+                              className="p-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded cursor-pointer transition-colors shrink-0"
+                              title="Guardar usuario y clave"
+                            >
+                              <Check className="h-3.5 w-3.5 stroke-[3]" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingCredsDeviceId(null)}
+                              className="p-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded cursor-pointer transition-colors shrink-0"
+                              title="Cancelar"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditingCreds(d)}
+                            className="bg-slate-950/80 hover:bg-slate-900 px-2.5 py-1 rounded text-[11px] text-amber-300 border border-slate-800 hover:border-amber-500/50 flex items-center gap-1.5 w-fit font-mono cursor-pointer transition-all group"
+                            title="Haga clic para asignar o editar la clave de acceso del dispositivo"
+                          >
+                            <KeyRound className="h-3 w-3 text-amber-400 shrink-0" />
+                            <span className={d.clave ? 'text-amber-200' : 'text-slate-500 italic'}>
+                              {d.clave
+                                ? showPasswords
+                                  ? d.clave
+                                  : '••••••••'
+                                : 'Asignar clave'}
+                            </span>
+                            <Pencil className="h-2.5 w-2.5 text-amber-400/60 opacity-0 group-hover:opacity-100 transition-opacity" />
+                          </button>
+                        )}
+                      </td>
 
                       {/* VENDOR RESOLVED PRESTINE NAME */}
                       <td className="p-3">
@@ -2170,6 +2406,8 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
           </div>
         )}
       </div>
+        </>
+      )}
 
     </div>
   );
