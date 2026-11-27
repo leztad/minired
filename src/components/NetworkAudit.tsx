@@ -137,10 +137,47 @@ export default function NetworkAudit({
   const [continuousCount, setContinuousCount] = useState(0);
   const [isExporting, setIsExporting] = useState<'pdf' | 'excel' | null>(null);
 
+  // --- CHECKLIST SELECTION STATE (ONLY CHECKED DEVICES ARE EXPORTED) ---
+  const [uncheckedDeviceIds, setUncheckedDeviceIds] = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem('redmonitor_audit_unchecked_ids');
+      return saved ? new Set(JSON.parse(saved)) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  const [showOnlySelected, setShowOnlySelected] = useState(false);
+
+  const persistUnchecked = (next: Set<string>) => {
+    try {
+      localStorage.setItem('redmonitor_audit_unchecked_ids', JSON.stringify(Array.from(next)));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const toggleDeviceChecked = (deviceId: string) => {
+    setUncheckedDeviceIds(prev => {
+      const next = new Set(prev);
+      if (next.has(deviceId)) {
+        next.delete(deviceId);
+      } else {
+        next.add(deviceId);
+      }
+      persistUnchecked(next);
+      return next;
+    });
+  };
+
   // Consider only active devices or warning devices
   const activeDevices = useMemo(() => {
     return devices.filter(d => d.estado === 'OK' || d.estado === 'Advertencia');
   }, [devices]);
+
+  // Checked devices that will be included in exported reports (PDF, Excel, etc.)
+  const devicesToExport = useMemo(() => {
+    return activeDevices.filter(d => !uncheckedDeviceIds.has(d.id));
+  }, [activeDevices, uncheckedDeviceIds]);
 
   // Compute distinct list of segments among active devices
   const activeSegments = useMemo(() => {
@@ -155,10 +192,11 @@ export default function NetworkAudit({
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(25);
 
-  // Optimized Search and Segment Filters
+  // Optimized Search, Segment, and Checklist Filters
   const filteredDevices = useMemo(() => {
     const term = searchTerm.toLowerCase().trim();
     return activeDevices.filter(d => {
+      if (showOnlySelected && uncheckedDeviceIds.has(d.id)) return false;
       const matchSegment = filterSegment === 'all' || d.segmento === filterSegment;
       if (!matchSegment) return false;
       if (!term) return true;
@@ -171,7 +209,40 @@ export default function NetworkAudit({
         (d.usuario || '').toLowerCase().includes(term)
       );
     });
-  }, [activeDevices, searchTerm, filterSegment]);
+  }, [activeDevices, searchTerm, filterSegment, showOnlySelected, uncheckedDeviceIds]);
+
+  const allFilteredChecked = useMemo(() => {
+    return filteredDevices.length > 0 && filteredDevices.every(d => !uncheckedDeviceIds.has(d.id));
+  }, [filteredDevices, uncheckedDeviceIds]);
+
+  const someFilteredChecked = useMemo(() => {
+    return filteredDevices.some(d => !uncheckedDeviceIds.has(d.id)) && !allFilteredChecked;
+  }, [filteredDevices, uncheckedDeviceIds, allFilteredChecked]);
+
+  const handleToggleAllFiltered = () => {
+    setUncheckedDeviceIds(prev => {
+      const next = new Set(prev);
+      if (allFilteredChecked) {
+        filteredDevices.forEach(d => next.add(d.id));
+      } else {
+        filteredDevices.forEach(d => next.delete(d.id));
+      }
+      persistUnchecked(next);
+      return next;
+    });
+  };
+
+  const handleCheckAllDevices = () => {
+    const next = new Set<string>();
+    setUncheckedDeviceIds(next);
+    persistUnchecked(next);
+  };
+
+  const handleUncheckAllDevices = () => {
+    const next = new Set<string>(activeDevices.map(d => d.id));
+    setUncheckedDeviceIds(next);
+    persistUnchecked(next);
+  };
 
   // Keep pagination bounded
   const totalAuditPages = Math.max(1, Math.ceil(filteredDevices.length / auditPageSize));
@@ -183,11 +254,10 @@ export default function NetworkAudit({
 
   useEffect(() => {
     setAuditPage(1);
-  }, [searchTerm, filterSegment, auditPageSize]);
+  }, [searchTerm, filterSegment, auditPageSize, showOnlySelected]);
 
-  // Calculations for Audit Report Card (Single O(N) pass for optimal performance)
-  const totals = useMemo(() => {
-    const count = activeDevices.length;
+  const computeAuditTotals = (list: Device[]) => {
+    const count = list.length;
     let warnings = 0;
     let totalLatency = 0;
     let latencySamples = 0;
@@ -195,7 +265,7 @@ export default function NetworkAudit({
     let highLatencyCount = 0;
 
     for (let i = 0; i < count; i++) {
-      const d = activeDevices[i];
+      const d = list[i];
       if (d.estado === 'Advertencia') warnings++;
       if (d.ping && d.ping > 0) {
         totalLatency += d.ping;
@@ -213,7 +283,6 @@ export default function NetworkAudit({
     let rank = 'CONFIABLE (EXCELENTE)';
     let rankColor = 'text-emerald-400';
 
-    // Deduce safety points
     safetyScore -= warnings * 10;
     if (hasUnrecognizedMac) safetyScore -= 15;
     safetyScore -= highLatencyCount * 5;
@@ -234,7 +303,11 @@ export default function NetworkAudit({
       rank,
       rankColor
     };
-  }, [activeDevices]);
+  };
+
+  // Calculations for Audit Report Card (all active hosts vs selected checklist hosts)
+  const totals = useMemo(() => computeAuditTotals(activeDevices), [activeDevices]);
+  const exportTotals = useMemo(() => computeAuditTotals(devicesToExport), [devicesToExport]);
 
   // Load history asynchronously from IndexedDB (with localStorage fallback)
   useEffect(() => {
@@ -537,18 +610,23 @@ export default function NetworkAudit({
 
   // EXPORT 1: JSON REPORT
   const exportAsJSON = () => {
+    if (devicesToExport.length === 0) {
+      onAddLog("⚠️ No hay dispositivos marcados en el checklist para exportar a JSON. Marque al menos un equipo.", "warning");
+      return;
+    }
+
     const reportData = {
       titulo: "Auditoría de Infraestructura y Dispositivos de Red",
       fecha: new Date().toLocaleString('es-ES'),
       auditor: "Consola Administrativa RedMonitor v1.0",
       resumenMetrico: {
-        totalDispositivosActivos: totals.count,
-        dispositivosAdvertencia: totals.warnings,
-        latenciaPromedioMs: totals.avgLatency,
-        nivelSeguridadLAN: `${totals.score}%`,
-        rangoSeguridad: totals.rank
+        totalDispositivosActivos: exportTotals.count,
+        dispositivosAdvertencia: exportTotals.warnings,
+        latenciaPromedioMs: exportTotals.avgLatency,
+        nivelSeguridadLAN: `${exportTotals.score}%`,
+        rangoSeguridad: exportTotals.rank
       },
-      dispositivosMapeados: activeDevices.map(d => ({
+      dispositivosMapeados: devicesToExport.map(d => ({
         id: d.id,
         ip: d.ip,
         host: d.host,
@@ -578,17 +656,22 @@ export default function NetworkAudit({
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    onAddLog(`📋 Reporte de auditoría de red exportado exitosamente en formato JSON.`, 'success');
+    onAddLog(`📋 Reporte JSON exportado con ${devicesToExport.length} dispositivo(s) seleccionados del checklist.`, 'success');
   };
 
   // EXPORT 2: CSV TABLE EXPORT
   const exportAsCSV = () => {
+    if (devicesToExport.length === 0) {
+      onAddLog("⚠️ No hay dispositivos marcados en el checklist para exportar a CSV. Marque al menos un equipo.", "warning");
+      return;
+    }
+
     let csvContent = "data:text/csv;charset=utf-8,";
     csvContent += includeCredentialsInExport
       ? "IP_Address,HostName,Physical_Location_Ubicacion,Usuario_Acceso,Clave_Acceso,MAC_Address,Manufacturer_Vendor,Ping_Latency_ms,Status,Physical_Segment,Interface\r\n"
       : "IP_Address,HostName,Physical_Location_Ubicacion,MAC_Address,Manufacturer_Vendor,Ping_Latency_ms,Status,Physical_Segment,Interface\r\n";
 
-    activeDevices.forEach(d => {
+    devicesToExport.forEach(d => {
       const baseCols = [
         d.ip,
         `"${d.host.replace(/"/g, '""')}"`,
@@ -615,11 +698,16 @@ export default function NetworkAudit({
     link.click();
     document.body.removeChild(link);
 
-    onAddLog(`📋 Tabla técnica de auditoría de red exportada exitosamente en formato CSV (Excel).`, 'success');
+    onAddLog(`📋 Tabla CSV exportada con ${devicesToExport.length} dispositivo(s) marcados del checklist.`, 'success');
   };
 
   // EXPORT 3: MARKDOWN COPY TO CLIPBOARD
   const copyAsMarkdown = () => {
+    if (devicesToExport.length === 0) {
+      onAddLog("⚠️ No hay dispositivos marcados en el checklist para copiar en Markdown. Marque al menos un equipo.", "warning");
+      return;
+    }
+
     let md = `# REPORTE DE SEGURIDAD Y AUDITORÍA DE RED LAN
 Generado por: **RedMonitor Admin Sonda**  
 Fecha: \`${new Date().toLocaleString('es-ES')}\`  
@@ -627,20 +715,20 @@ Fecha: \`${new Date().toLocaleString('es-ES')}\`
 ---
 
 ## 📊 RESUMEN EJECUTIVO
-- **Total Hosts Activos**: ${totals.count} dispositivos con dirección IP asociada.
-- **Alertas / Advertencias**: ${totals.warnings} hosts con latencias anómalas o sobreconsumo.
-- **Latencia Local Media**: ${totals.avgLatency} ms  
-- **Resultado General**: **Nivel de seguridad de red: [ ${totals.score}% ]** - *${totals.rank}*
+- **Total Hosts en Reporte**: ${exportTotals.count} dispositivos seleccionados.
+- **Alertas / Advertencias**: ${exportTotals.warnings} hosts con latencias anómalas o sobreconsumo.
+- **Latencia Local Media**: ${exportTotals.avgLatency} ms  
+- **Resultado General**: **Nivel de seguridad de red: [ ${exportTotals.score}% ]** - *${exportTotals.rank}*
 
 ---
 
-## 🖥️ DETALLE DE HOSTS ACTIVOS ENCONTRADOS (CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES)
+## 🖥️ DETALLE DE HOSTS SELECCIONADOS (CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES)
 
 ${includeCredentialsInExport
   ? '| Dirección IP | Nombre de Host / Estación | Ubicación Física | Usuario | Clave | Dirección MAC | Fabricante (Filtro ARP) | Latencia | Estado |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n'
   : '| Dirección IP | Nombre de Host / Estación | Ubicación Física | Dirección MAC | Fabricante (Filtro ARP) | Latencia | Estado |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n'}`;
 
-    activeDevices.forEach(d => {
+    devicesToExport.forEach(d => {
       if (includeCredentialsInExport) {
         md += `| ${d.ip} | ${d.host} | ${d.ubicacion || locationName || 'Sede Local'} | ${d.usuario || '—'} | ${d.clave || '—'} | \`${d.mac}\` | ${resolveVendorByMac(d.mac, d.host, d.ip)} | ${d.ping !== null ? `${d.ping} ms` : '—'} | ${d.estado} |\n`;
       } else {
@@ -654,13 +742,17 @@ ${includeCredentialsInExport
     setCopiedMarkdown(true);
     setTimeout(() => setCopiedMarkdown(false), 2000);
 
-    onAddLog(`📋 Reporte de auditoría estructurado en Markdown copiado al portapapeles del sistema.`, 'info');
+    onAddLog(`📋 Reporte Markdown copiado con ${devicesToExport.length} dispositivo(s) seleccionados.`, 'info');
   };
 
   // EXPORT 4: HIGHLY-STYLED EXCEL REPORT PRESERVING PDF FORMATTING IDENTICALLY
   const exportAsExcel = async () => {
+    if (devicesToExport.length === 0) {
+      onAddLog("⚠️ No hay dispositivos marcados en el checklist para exportar a Excel. Marque al menos un equipo en la tabla.", "warning");
+      return;
+    }
     setIsExporting('excel');
-    onAddLog("📊 Generando informe de auditoría en Excel con diseño e iconografía idénticos al PDF...", "info");
+    onAddLog(`📊 Generando informe en Excel con ${devicesToExport.length} dispositivo(s) marcados en el checklist...`, "info");
     await new Promise(r => setTimeout(r, 40));
     try {
       const formattedDate = new Date().toISOString().split('T')[0];
@@ -917,15 +1009,15 @@ ${includeCredentialsInExport
               <td colspan="3" align="center" style="border-top: 1px solid #bae6fd; border-right: 1px solid #bae6fd; background-color: #ffffff; font-size: 8pt; color: #64748b; padding: 10px 12px 4px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">NIVEL DE SEGURIDAD GENERAL</td>
             </tr>
             <tr>
-              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; border-left: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; color: #0b1120; padding: 4px 12px 10px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.count} Dispositivos</td>
-              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; padding: 4px 12px 10px 12px; color: ${totals.avgLatency > 50 ? '#d97706' : '#059669'}; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.avgLatency} ms</td>
-              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; border-right: 1px solid #bae6fd; background-color: #ffffff; font-size: 14pt; font-weight: bold; padding: 4px 12px 10px 12px; color: ${totals.score < 80 ? '#d97706' : '#059669'}; font-family: Helvetica, Arial, sans-serif; text-align: center;">${totals.score}% - ${totals.rank.split('(')[0]}</td>
+              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; border-left: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; color: #0b1120; padding: 4px 12px 10px 12px; font-family: Helvetica, Arial, sans-serif; text-align: center;">${exportTotals.count} Dispositivos</td>
+              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; background-color: #ffffff; font-size: 15pt; font-weight: bold; padding: 4px 12px 10px 12px; color: ${exportTotals.avgLatency > 50 ? '#d97706' : '#059669'}; font-family: Helvetica, Arial, sans-serif; text-align: center;">${exportTotals.avgLatency} ms</td>
+              <td colspan="3" align="center" style="border-bottom: 1px solid #bae6fd; border-right: 1px solid #bae6fd; background-color: #ffffff; font-size: 14pt; font-weight: bold; padding: 4px 12px 10px 12px; color: ${exportTotals.score < 80 ? '#d97706' : '#059669'}; font-family: Helvetica, Arial, sans-serif; text-align: center;">${exportTotals.score}% - ${exportTotals.rank.split('(')[0]}</td>
             </tr>
             <tr><td colspan="9" style="height: 14px; padding: 0;"></td></tr>
 
             <!-- DATA TABLE SECTION TITLE -->
             <tr>
-              <td colspan="9" class="table-header-title" style="font-size: 11pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">DIRECCIONES IP SONDEADAS CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES DE ACCESO</td>
+              <td colspan="9" class="table-header-title" style="font-size: 11pt; font-weight: bold; color: #0b1120; font-family: Helvetica, Arial, sans-serif;">DIRECCIONES IP SELECCIONADAS CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES DE ACCESO</td>
             </tr>
             <tr><td colspan="9" style="height: 4px; padding: 0;"></td></tr>
 
@@ -943,7 +1035,7 @@ ${includeCredentialsInExport
             </tr>
       `;
 
-      activeDevices.forEach((device, index) => {
+      devicesToExport.forEach((device, index) => {
         const isAlternate = index % 2 === 1;
         const rowBgHex = isAlternate ? '#f8fafc' : '#ffffff';
         const bgStyle = `background-color: ${rowBgHex};`;
@@ -1031,8 +1123,12 @@ ${includeCredentialsInExport
   };
 
   const exportAsPDF = async () => {
+    if (devicesToExport.length === 0) {
+      onAddLog("⚠️ No hay dispositivos marcados en el checklist para exportar a PDF. Marque al menos un equipo en la tabla.", "warning");
+      return;
+    }
     setIsExporting('pdf');
-    onAddLog("📄 Compilando reporte de auditoría en formato PDF...", "info");
+    onAddLog(`📄 Compilando reporte PDF con ${devicesToExport.length} dispositivo(s) seleccionados del checklist...`, "info");
     await new Promise(r => setTimeout(r, 40));
     try {
       const doc = new jsPDF({
@@ -1159,11 +1255,11 @@ ${includeCredentialsInExport
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(textColorSecondary[0], textColorSecondary[1], textColorSecondary[2]);
-      doc.text("TOTAL HOSTS ACTIVOS", 16, 67);
+      doc.text("TOTAL HOSTS EN REPORTE", 16, 67);
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(14);
       doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text(`${totals.count} Dispositivos`, 16, 75);
+      doc.text(`${exportTotals.count} Dispositivos`, 16, 75);
 
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(8);
@@ -1171,8 +1267,8 @@ ${includeCredentialsInExport
       doc.text("LATENCIA MEDIA LAN", 110, 67);
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(14);
-      doc.setTextColor(totals.avgLatency > 50 ? warningColor[0] : successColor[0], totals.avgLatency > 50 ? warningColor[1] : successColor[1], totals.avgLatency > 50 ? warningColor[2] : successColor[2]);
-      doc.text(`${totals.avgLatency} ms`, 110, 75);
+      doc.setTextColor(exportTotals.avgLatency > 50 ? warningColor[0] : successColor[0], exportTotals.avgLatency > 50 ? warningColor[1] : successColor[1], exportTotals.avgLatency > 50 ? warningColor[2] : successColor[2]);
+      doc.text(`${exportTotals.avgLatency} ms`, 110, 75);
 
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(8);
@@ -1180,13 +1276,13 @@ ${includeCredentialsInExport
       doc.text("NIVEL DE SEGURIDAD GENERAL", 195, 67);
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(13.5);
-      doc.setTextColor(totals.score < 80 ? warningColor[0] : successColor[0], totals.score < 80 ? warningColor[1] : successColor[1], totals.score < 80 ? warningColor[2] : successColor[2]);
-      doc.text(`${totals.score}% - ${totals.rank.split('(')[0]}`, 195, 75);
+      doc.setTextColor(exportTotals.score < 80 ? warningColor[0] : successColor[0], exportTotals.score < 80 ? warningColor[1] : successColor[1], exportTotals.score < 80 ? warningColor[2] : successColor[2]);
+      doc.text(`${exportTotals.score}% - ${exportTotals.rank.split('(')[0]}`, 195, 75);
 
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(10.5);
       doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text("DIRECCIONES IP SONDEADAS CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES", 10, 88);
+      doc.text("DIRECCIONES IP SELECCIONADAS CON DIRECCIÓN MAC, UBICACIÓN Y CREDENCIALES", 10, 88);
 
       const drawTableHeader = (headerY: number) => {
         doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
@@ -1208,7 +1304,7 @@ ${includeCredentialsInExport
       drawTableHeader(91);
 
       let y = 99;
-      activeDevices.forEach((device, index) => {
+      devicesToExport.forEach((device, index) => {
         const isAlternate = index % 2 === 1;
         if (isAlternate) {
           doc.setFillColor(lightBg[0], lightBg[1], lightBg[2]);
@@ -1575,30 +1671,38 @@ ${includeCredentialsInExport
 
           <button
             onClick={exportAsPDF}
-            disabled={isExporting !== null}
+            disabled={isExporting !== null || devicesToExport.length === 0}
             className="bg-rose-900/40 hover:bg-rose-800 text-rose-200 hover:text-white font-bold py-1.5 px-3 rounded-xs border border-rose-850 text-[11px] flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            title="Exportar base de datos a un reporte PDF impreso formal"
+            title={`Exportar los ${devicesToExport.length} dispositivos marcados en el checklist a PDF`}
           >
             {isExporting === 'pdf' ? (
               <RefreshCw className="h-3.5 w-3.5 text-rose-400 animate-spin" />
             ) : (
               <Download className="h-3.5 w-3.5 text-rose-450" />
             )}
-            <span>{isExporting === 'pdf' ? 'Compilando PDF...' : 'Exportar PDF'}</span>
+            <span>
+              {isExporting === 'pdf'
+                ? 'Compilando PDF...'
+                : `Exportar PDF (${devicesToExport.length})`}
+            </span>
           </button>
 
           <button
             onClick={exportAsExcel}
-            disabled={isExporting !== null}
+            disabled={isExporting !== null || devicesToExport.length === 0}
             className="bg-emerald-900/40 hover:bg-emerald-800 text-emerald-200 hover:text-white font-bold py-1.5 px-3 rounded-xs border border-emerald-850 text-[11px] flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            title="Exportar informe de auditoría completo a formato Excel con diseño idéntico al PDF"
+            title={`Exportar los ${devicesToExport.length} dispositivos marcados en el checklist a Excel`}
           >
             {isExporting === 'excel' ? (
               <RefreshCw className="h-3.5 w-3.5 text-emerald-400 animate-spin" />
             ) : (
               <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
             )}
-            <span>{isExporting === 'excel' ? 'Generando Excel...' : 'Exportar Excel'}</span>
+            <span>
+              {isExporting === 'excel'
+                ? 'Generando Excel...'
+                : `Exportar Excel (${devicesToExport.length})`}
+            </span>
           </button>
 
           <button
@@ -2069,12 +2173,73 @@ ${includeCredentialsInExport
 
       </div>
 
+      {/* CHECKLIST BAR FOR EXPORT SELECTION */}
+      <div className="bg-[#0B1120]/80 border border-cyan-500/30 p-3 rounded-md flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 text-cyan-300 font-bold">
+            <CheckSquare className="h-4 w-4 text-cyan-400 shrink-0" />
+            <span>Checklist de Exportación (PDF / Excel):</span>
+          </div>
+          <span
+            className={`px-2.5 py-0.5 rounded font-mono text-[11px] font-bold tabular-nums border ${
+              devicesToExport.length > 0
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+            }`}
+          >
+            {devicesToExport.length} de {activeDevices.length} dispositivos marcados para reporte
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCheckAllDevices}
+            className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            Marcar todos
+          </button>
+          <button
+            type="button"
+            onClick={handleUncheckAllDevices}
+            className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            Desmarcar todos
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowOnlySelected(v => !v)}
+            className={`px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              showOnlySelected
+                ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {showOnlySelected ? 'Mostrando solo marcados' : 'Filtrar solo marcados'}
+          </button>
+        </div>
+      </div>
+
       {/* DETAILED ACTIVE DEVICES COMPILING LIST */}
       <div className="bg-slate-900/50 border border-slate-800 rounded-md overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-[#0B1120] text-slate-400 text-[10px] font-mono border-b border-slate-800/50 uppercase select-none">
+                <th className="p-3 w-12 text-center" title="Marcar o desmarcar todos los dispositivos visibles para el reporte">
+                  <label className="inline-flex items-center justify-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredChecked}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someFilteredChecked;
+                      }}
+                      onChange={handleToggleAllFiltered}
+                      className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
+                      aria-label="Seleccionar todos los dispositivos filtrados para exportar"
+                    />
+                  </label>
+                </th>
                 <th className="p-3">Estado</th>
                 <th className="p-3">Dirección IP</th>
                 <th className="p-3">Dirección MAC</th>
@@ -2091,18 +2256,33 @@ ${includeCredentialsInExport
             <tbody className="divide-y divide-slate-800/30 font-sans text-xs text-slate-300">
               {filteredDevices.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="p-10 text-center text-slate-500 italic max-w-sm">
+                  <td colSpan={12} className="p-10 text-center text-slate-500 italic max-w-sm">
                     No se encontraron dispositivos activos que coincidan con la búsqueda. Intente realizar un escáner de red para poblar la tabla.
                   </td>
                 </tr>
               ) : (
                 paginatedAuditDevices.map(d => {
                   const manufacturer = resolveVendorByMac(d.mac, d.host, d.ip);
+                  const isChecked = !uncheckedDeviceIds.has(d.id);
                   return (
                     <tr 
                       key={d.id} 
-                      className="hover:bg-slate-800/30 transition-colors duration-150 leading-relaxed"
+                      className={`hover:bg-slate-800/30 transition-colors duration-150 leading-relaxed ${
+                        isChecked ? 'border-l-2 border-l-cyan-500/70' : 'opacity-50 bg-slate-950/30 border-l-2 border-l-transparent'
+                      }`}
                     >
+                      {/* EXPORT CHECKLIST CHECKBOX */}
+                      <td className="p-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleDeviceChecked(d.id)}
+                          className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
+                          title={isChecked ? 'Incluido en el reporte PDF/Excel (clic para excluir)' : 'Excluido del reporte PDF/Excel (clic para incluir)'}
+                          aria-label={`Incluir dispositivo ${d.ip} en el reporte`}
+                        />
+                      </td>
+
                       {/* STATUS PILL */}
                       <td className="p-3 select-none">
                         <span className={`inline-flex items-center gap-1 text-[9px] font-bold uppercase px-2 py-0.5 rounded-full ${
