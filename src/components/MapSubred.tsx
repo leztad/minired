@@ -6,6 +6,7 @@ import {
   Tv, Gamepad2, Layers, Network, Radio, HelpCircle as Question, CheckCircle2, AlertTriangle, XCircle, Grid, Cpu
 } from 'lucide-react';
 import { resolveVendorByMac, resolveDeviceNameByMac } from '../utils/macUtils';
+import { useDebounce } from '../hooks/useDebounce';
 
 interface MapSubredProps {
   devices: Device[];
@@ -47,7 +48,7 @@ const getShortHostName = (name: string): string => {
   return name.length > 18 ? name.substring(0, 15) + '...' : name;
 };
 
-export default function MapSubred({ devices, onSelectDevice, isDemoMode = true, selectedDeviceId }: MapSubredProps) {
+function MapSubred({ devices, onSelectDevice, isDemoMode = true, selectedDeviceId }: MapSubredProps) {
   // Toggle between 'prtg', 'topology' and 'grid'
   const [viewMode, setViewMode] = useState<'prtg' | 'topology' | 'grid'>('prtg');
   const [useOwnNames, setUseOwnNames] = useState<boolean>(true);
@@ -70,6 +71,7 @@ export default function MapSubred({ devices, onSelectDevice, isDemoMode = true, 
   };
 
   const [prtgSearch, setPrtgSearch] = useState('');
+  const debouncedPrtgSearch = useDebounce(prtgSearch, 180);
   const [prtgStatusFilter, setPrtgStatusFilter] = useState<'all' | 'OK' | 'Warning' | 'Down' | 'Paused'>('all');
 
   const [hostTelemetry, setHostTelemetry] = useState<{
@@ -1014,10 +1016,10 @@ export default function MapSubred({ devices, onSelectDevice, isDemoMode = true, 
               {prtgGroups.map(group => {
                 const isGroupCollapsed = collapsedGroups[group.id];
                 
-                // Active status sensor filter check
+                const prtgQuery = debouncedPrtgSearch.toLowerCase();
                 const filteredDevices = group.devices.map(device => {
                   const sFiltered = device.sensors.filter(s => {
-                    const matchesSearch = s.name.toLowerCase().includes(prtgSearch.toLowerCase()) || s.value.toLowerCase().includes(prtgSearch.toLowerCase());
+                    const matchesSearch = s.name.toLowerCase().includes(prtgQuery) || s.value.toLowerCase().includes(prtgQuery);
                     const matchesStatus = prtgStatusFilter === 'all' || s.status === prtgStatusFilter;
                     return matchesSearch && matchesStatus;
                   });
@@ -1771,3 +1773,5 @@ export default function MapSubred({ devices, onSelectDevice, isDemoMode = true, 
     </div>
   );
 }
+
+export default React.memo(MapSubred);

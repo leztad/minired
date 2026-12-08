@@ -5,15 +5,18 @@ import {
 } from 'lucide-react';
 // @ts-ignore
 import desktopIcon from '../assets/images/desktop_icon_1783639951095.jpg';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export default function TauriInstallerGuide() {
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const handleDownloadZip = async () => {
     try {
       setDownloadingZip(true);
-      const response = await fetch('/api/download-zip');
+      setDownloadError(null);
+      const response = await apiFetch('/api/download-zip');
       if (!response.ok) {
         throw new Error('No se pudo generar el archivo ZIP');
       }
@@ -28,7 +31,7 @@ export default function TauriInstallerGuide() {
       window.URL.revokeObjectURL(url);
     } catch (error: any) {
       console.error(error);
-      alert('Error al descargar el archivo ZIP: ' + (error as Error).message);
+      setDownloadError('Error al descargar el archivo ZIP: ' + (error as Error).message);
     } finally {
       setDownloadingZip(false);
     }
@@ -94,6 +97,11 @@ export default function TauriInstallerGuide() {
                 {downloadingZip ? 'Comprimiendo Proyecto (.ZIP)...' : 'Generar y Descargar Código .ZIP'}
               </button>
             </div>
+            {downloadError && (
+              <div className="mt-2 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                {downloadError}
+              </div>
+            )}
           </div>
         </div>
       </div>

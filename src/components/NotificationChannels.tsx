@@ -4,6 +4,8 @@ import {
   XCircle, RefreshCw, Radio, Settings, ShieldAlert, 
   ExternalLink, Copy, Check, MessageSquare, Terminal, Eye, EyeOff
 } from 'lucide-react';
+import { useConfirmDialog } from './ConfirmDialogModal';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface NotificationChannel {
   id: string;
@@ -41,6 +43,7 @@ interface NotificationChannelsProps {
 }
 
 export default function NotificationChannels({ onAddLog }: NotificationChannelsProps) {
+  const { confirmAction, dialogElement } = useConfirmDialog();
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [history, setHistory] = useState<NotificationDeliveryLog[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -65,7 +68,7 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
 
   const loadChannels = async () => {
     try {
-      const res = await fetch('/api/notifications/channels');
+      const res = await apiFetch('/api/notifications/channels');
       if (res.ok) {
         const data = await res.json();
         setChannels(data);
@@ -77,7 +80,7 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
 
   const loadHistory = async () => {
     try {
-      const res = await fetch('/api/notifications/history');
+      const res = await apiFetch('/api/notifications/history');
       if (res.ok) {
         const data = await res.json();
         setHistory(data);
@@ -94,7 +97,7 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
 
   const saveChannelsToServer = async (updatedChannels: NotificationChannel[]) => {
     try {
-      const res = await fetch('/api/notifications/channels', {
+      const res = await apiFetch('/api/notifications/channels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channels: updatedChannels })
@@ -143,8 +146,15 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
     saveChannelsToServer(channels);
   };
 
-  const deleteChannel = (id: string) => {
-    if (!confirm('¿Desea eliminar este canal de notificación?')) return;
+  const deleteChannel = async (id: string) => {
+    const confirmed = await confirmAction({
+      title: 'Eliminar Canal de Notificación',
+      message: '¿Desea eliminar este canal de notificación?',
+      confirmText: 'Eliminar',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
     const updated = channels.filter(c => c.id !== id);
     saveChannelsToServer(updated);
   };
@@ -154,7 +164,7 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
     setTestResult(null);
 
     try {
-      const res = await fetch('/api/notifications/test', {
+      const res = await apiFetch('/api/notifications/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channelId: id })
@@ -211,7 +221,7 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
     setIsBroadcasting(true);
 
     try {
-      const res = await fetch('/api/notifications/dispatch', {
+      const res = await apiFetch('/api/notifications/dispatch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -240,7 +250,7 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
 
   const clearHistory = async () => {
     try {
-      await fetch('/api/notifications/history', { method: 'DELETE' });
+      await apiFetch('/api/notifications/history', { method: 'DELETE' });
       setHistory([]);
     } catch (e) {
       console.error(e);
@@ -756,6 +766,7 @@ export default function NotificationChannels({ onAddLog }: NotificationChannelsP
           </div>
         </div>
       )}
+      {dialogElement}
     </div>
   );
 }

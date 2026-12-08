@@ -144,12 +144,16 @@ export function analyzeRogueAndConflicts(
   const rogueDevices: RogueFinding[] = [];
   const arpConflicts: ArpConflictAlert[] = [];
 
-  // 1. Check rogue unauthorized devices
+  // 1. Check rogue unauthorized devices (deduplicating identical MAC+IP entries)
+  const seenRogueKeys = new Set<string>();
   activeDevices.forEach(d => {
     if (!d.mac || d.mac === '—' || d.mac === 'Desconocida') return;
     const cleanMac = d.mac.toUpperCase();
+    const dedupKey = `${cleanMac}|${d.ip || ''}`;
+    if (seenRogueKeys.has(dedupKey)) return;
 
     if (!approvedMap.has(cleanMac)) {
+      seenRogueKeys.add(dedupKey);
       rogueDevices.push({
         mac: cleanMac,
         ip: d.ip,

@@ -1,4 +1,4 @@
-import { jsPDF } from 'jspdf';
+import { loadJsPDF } from './pdfLoader';
 import { Device, LocationProfile } from '../types';
 import { resolveVendorByMac, resolveDeviceNameByMac } from './macUtils';
 
@@ -80,7 +80,8 @@ export function calculateLocationTotals(profile: LocationProfile): LocationRepor
  * reproducing the exact corporate formatting of NetworkAudit.
  */
 export async function exportOfflineLocationPDF(profile: LocationProfile): Promise<void> {
-  const doc = new jsPDF({
+  const JsPDF = await loadJsPDF();
+  const doc = new JsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4'
@@ -776,7 +777,8 @@ export function generateOfflineLocationMarkdown(profile: LocationProfile): strin
  * Generates a consolidated multi-branch audit report in PDF for all offline locations.
  */
 export async function exportConsolidatedOfflinePDF(profiles: LocationProfile[]): Promise<void> {
-  const doc = new jsPDF({
+  const JsPDF = await loadJsPDF();
+  const doc = new JsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4'

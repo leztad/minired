@@ -44,6 +44,7 @@ export default function RemoteDiagnosticTools({
 
   // Command prompt launcher state
   const [cmdText, setCmdText] = useState<string>(`ssh admin@${targetIp}`);
+  const [cmdCopied, setCmdCopied] = useState<boolean>(false);
 
   useEffect(() => {
     if (device) {
@@ -417,11 +418,16 @@ export default function RemoteDiagnosticTools({
             <button
               onClick={() => {
                 navigator.clipboard.writeText(cmdText);
-                alert(`Comando copiado al portapapeles: ${cmdText}`);
+                setCmdCopied(true);
+                setTimeout(() => setCmdCopied(false), 2000);
               }}
-              className="px-3 py-1.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold rounded text-xs transition-colors cursor-pointer"
+              className={`px-3 py-1.5 font-bold rounded text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                cmdCopied
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+              }`}
             >
-              Copiar
+              {cmdCopied ? '¡Copiado!' : 'Copiar'}
             </button>
           </div>
 

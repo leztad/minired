@@ -1,13 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Palette, Monitor, Shield, Sun, Moon, Check, 
   HelpCircle, Eye, Info, Lock, Database, DownloadCloud, 
   UploadCloud, AlertTriangle, RefreshCw, FileJson, 
-  CheckCircle2, Trash2, ShieldAlert
+  CheckCircle2, Trash2, ShieldAlert, KeyRound, Activity
 } from 'lucide-react';
 import TauriInstallerGuide from './TauriInstallerGuide';
 import UserManagement from './UserManagement';
 import SystemUpdatesPanel from './SystemUpdatesPanel';
+import AuditTrailViewer from './AuditTrailViewer';
+import { asyncGetItem, asyncRemoveItem } from '../utils/storageUtils';
+import { loadEncryptedCredentials, clearAllEncryptedCredentials } from '../utils/cryptoStorage';
+import { logAuditTrailEvent } from '../utils/apiAuthInterceptor';
+import {
+  buildPortableVaultPayload,
+  encryptPortableVault,
+  decryptPortableVault,
+  applyPortableVaultPayload,
+  type EncryptedVaultEnvelope
+} from '../utils/vaultBackupUtils';
 
 interface ConfigurationPanelProps {
   theme: 'dark' | 'light';
@@ -44,10 +55,14 @@ export default function ConfigurationPanel({
   onUpdateFeatures,
   onVersionUpdate
 }: ConfigurationPanelProps) {
-  const [activeTab, setActiveTab] = useState<'visualizacion' | 'installer' | 'seguridad' | 'respaldo' | 'actualizaciones'>('visualizacion');
+  const [activeTab, setActiveTab] = useState<'visualizacion' | 'installer' | 'seguridad' | 'auditoria' | 'respaldo' | 'actualizaciones'>('visualizacion');
 
   // Backup / Restore states
   const [pendingBackup, setPendingBackup] = useState<any>(null);
+  const [pendingEncryptedEnvelope, setPendingEncryptedEnvelope] = useState<EncryptedVaultEnvelope | null>(null);
+  const [vaultExportPassphrase, setVaultExportPassphrase] = useState('');
+  const [vaultImportPassphrase, setVaultImportPassphrase] = useState('');
+  const [isProcessingVault, setIsProcessingVault] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [isRestoreSuccess, setIsRestoreSuccess] = useState<boolean>(false);
   const [isResetSuccess, setIsResetSuccess] = useState<boolean>(false);
@@ -59,42 +74,63 @@ export default function ConfigurationPanel({
     onAddLog(`Se cambió el tema visual de la consola a: ${newTheme === 'dark' ? 'Tema Oscuro (NOC)' : 'Tema Claro (Día)'}`, 'info');
   };
 
-  const getLocalStorageStats = () => {
+  const [stats, setStats] = useState({
+    devices: 0,
+    names: 0,
+    vendors: 0,
+    apiVendors: 0,
+    speedtests: 0,
+    audits: 0,
+    locations: 0,
+    floorPlans: 0,
+    credentials: 0,
+    hasConfig: false,
+    currentIp: 'Ninguno',
+    currentLoc: 'Sede Local'
+  });
+
+  const refreshStorageStats = useCallback(async () => {
     try {
-      const stats = {
+      const [
+        names,
+        vendors,
+        speedtests,
+        audits,
+        locations,
+        floorPlans,
+        creds
+      ] = await Promise.all([
+        asyncGetItem<Record<string, string>>('netmonitor_custom_names', {}),
+        asyncGetItem<Record<string, string>>('netmonitor_custom_vendors', {}),
+        asyncGetItem<any[]>('redmonitor_speedtests', []),
+        asyncGetItem<any[]>('redmonitor_audit_history', []),
+        asyncGetItem<any[]>('netmonitor_saved_locations', []),
+        asyncGetItem<any[]>('redmonitor_architectural_floor_plans_v1', []),
+        loadEncryptedCredentials()
+      ]);
+
+      setStats({
         devices: JSON.parse(localStorage.getItem('netmonitor_manual_devices') || '[]').length,
-        names: Object.keys(JSON.parse(localStorage.getItem('netmonitor_custom_names') || '{}')).length,
-        vendors: Object.keys(JSON.parse(localStorage.getItem('netmonitor_custom_vendors') || '{}')).length,
+        names: Object.keys(names || {}).length,
+        vendors: Object.keys(vendors || {}).length,
         apiVendors: Object.keys(JSON.parse(localStorage.getItem('netmonitor_api_vendors') || '{}')).length,
-        speedtests: JSON.parse(localStorage.getItem('redmonitor_speedtests') || '[]').length,
-        audits: JSON.parse(localStorage.getItem('redmonitor_audit_history') || '[]').length,
-        locations: JSON.parse(localStorage.getItem('netmonitor_saved_locations') || '[]').length,
+        speedtests: Array.isArray(speedtests) ? speedtests.length : 0,
+        audits: Array.isArray(audits) ? audits.length : 0,
+        locations: Array.isArray(locations) ? locations.length : 0,
+        floorPlans: Array.isArray(floorPlans) ? floorPlans.length : 0,
+        credentials: Object.keys(creds || {}).length,
         hasConfig: !!localStorage.getItem('netmonitor_configured_features'),
         currentIp: localStorage.getItem('netmonitor_manual_ip') || 'Ninguno',
         currentLoc: localStorage.getItem('netmonitor_current_location') || 'Sede Local'
-      };
-      return stats;
-    } catch (e) {
-      return {
-        devices: 0,
-        names: 0,
-        vendors: 0,
-        apiVendors: 0,
-        speedtests: 0,
-        audits: 0,
-        locations: 0,
-        hasConfig: false,
-        currentIp: 'Ninguno',
-        currentLoc: 'Sede Local'
-      };
+      });
+    } catch {
+      // ignore read failure
     }
-  };
-
-  const [stats, setStats] = useState(getLocalStorageStats());
+  }, []);
 
   useEffect(() => {
-    setStats(getLocalStorageStats());
-  }, [activeTab]);
+    refreshStorageStats();
+  }, [activeTab, refreshStorageStats]);
 
   const exportBackup = () => {
     try {
@@ -125,10 +161,50 @@ export default function ConfigurationPanel({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      onAddLog(`Respaldo total del sistema generado con éxito (${itemCount} módulos respaldados)`, 'success');
+      logAuditTrailEvent({
+        category: 'backup',
+        action: `Respaldo JSON estándar exportado (${itemCount} claves)`,
+        severity: 'info'
+      });
+      onAddLog(`Respaldo JSON generado con éxito (${itemCount} módulos locales)`, 'success');
     } catch (error) {
       onAddLog('Error al generar el respaldo del sistema', 'error');
       console.error(error);
+    }
+  };
+
+  const exportEncryptedVaultBackup = async () => {
+    if (vaultExportPassphrase.trim().length < 6) {
+      setImportError('Ingrese una frase de cifrado de al menos 6 caracteres para proteger su archivo .rmbackup.');
+      return;
+    }
+    setIsProcessingVault(true);
+    setImportError(null);
+    try {
+      const payload = await buildPortableVaultPayload();
+      const envelope = await encryptPortableVault(payload, vaultExportPassphrase.trim());
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `redmonitor_boveda_${new Date().toISOString().split('T')[0]}.rmbackup`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setVaultExportPassphrase('');
+
+      logAuditTrailEvent({
+        category: 'backup',
+        action: 'Exportación de Bóveda Cifrada Portátil (.rmbackup AES-GCM-256)',
+        details: `${Object.keys(payload.decryptedCredentials).length} credenciales, ${payload.indexedDbData.floorPlans.length} planos, ${payload.indexedDbData.savedLocations.length} sedes`,
+        severity: 'warning'
+      });
+      onAddLog('🔐 Respaldo cifrado portátil (.rmbackup) exportado con éxito (incluye credenciales, planos y sedes offline).', 'success');
+    } catch (err: any) {
+      setImportError(err.message || 'No se pudo cifrar el respaldo portátil.');
+    } finally {
+      setIsProcessingVault(false);
     }
   };
 
@@ -140,23 +216,69 @@ export default function ConfigurationPanel({
     reader.onload = (event) => {
       try {
         const json = JSON.parse(event.target?.result as string);
+        if (json && json.format === 'RM_VAULT_BACKUP_V1') {
+          setPendingEncryptedEnvelope(json as EncryptedVaultEnvelope);
+          setPendingBackup(null);
+          setImportError(null);
+          onAddLog('Bóveda cifrada (.rmbackup) cargada. Ingrese su contraseña para descifrar y restaurar.', 'info');
+          return;
+        }
+
         if (!json || json.system !== 'NetMonitor Pro' || !json.data) {
           onAddLog('El archivo de respaldo seleccionado no es válido o no pertenece a NetMonitor', 'error');
           setImportError('Archivo inválido: estructura de respaldo incompatible o dañada.');
           setPendingBackup(null);
+          setPendingEncryptedEnvelope(null);
           return;
         }
 
         setPendingBackup(json);
+        setPendingEncryptedEnvelope(null);
         setImportError(null);
         onAddLog('Archivo de respaldo cargado correctamente. Listo para confirmación.', 'info');
       } catch (err) {
-        onAddLog('Error al procesar el archivo JSON de respaldo', 'error');
-        setImportError('No se pudo analizar el archivo JSON de respaldo.');
+        onAddLog('Error al procesar el archivo de respaldo', 'error');
+        setImportError('No se pudo analizar el archivo de respaldo (.rmbackup / .json).');
         setPendingBackup(null);
+        setPendingEncryptedEnvelope(null);
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const confirmEncryptedRestore = async () => {
+    if (!pendingEncryptedEnvelope) return;
+    setIsProcessingVault(true);
+    setImportError(null);
+    try {
+      const payload = await decryptPortableVault(pendingEncryptedEnvelope, vaultImportPassphrase.trim());
+      await applyPortableVaultPayload(payload);
+      setPendingEncryptedEnvelope(null);
+      setVaultImportPassphrase('');
+      logAuditTrailEvent({
+        category: 'backup',
+        action: 'Restauración completa desde Bóveda Cifrada (.rmbackup)',
+        severity: 'warning'
+      });
+      onAddLog('🔐 ¡Bóveda cifrada y todos los módulos de IndexedDB restaurados con éxito!', 'success');
+      setIsRestoreSuccess(true);
+
+      let timeLeft = 3;
+      setCountdown(timeLeft);
+      const timer = setInterval(() => {
+        timeLeft -= 1;
+        setCountdown(timeLeft);
+        if (timeLeft <= 0) {
+          clearInterval(timer);
+          window.location.reload();
+        }
+      }, 1000);
+    } catch (err: any) {
+      setImportError(err.message || 'Contraseña incorrecta o archivo dañado.');
+    } finally {
+      setIsProcessingVault(false);
+    }
   };
 
   const confirmRestore = () => {
@@ -170,7 +292,12 @@ export default function ConfigurationPanel({
           localStorage.setItem(key, val);
         }
       });
-      
+
+      logAuditTrailEvent({
+        category: 'backup',
+        action: 'Restauración desde respaldo JSON heredado',
+        severity: 'warning'
+      });
       onAddLog('¡Restauración de respaldo completada con éxito!', 'success');
       setIsRestoreSuccess(true);
       setPendingBackup(null);
@@ -191,7 +318,7 @@ export default function ConfigurationPanel({
     }
   };
 
-  const handleFactoryReset = () => {
+  const handleFactoryReset = async () => {
     if (confirmText.trim().toUpperCase() !== 'CONFIRMAR') {
       onAddLog('Texto de confirmación incorrecto para el restablecimiento de fábrica', 'warning');
       return;
@@ -200,6 +327,22 @@ export default function ConfigurationPanel({
     try {
       BACKUP_KEYS.forEach(key => {
         localStorage.removeItem(key);
+      });
+      await Promise.all([
+        asyncRemoveItem('netmonitor_custom_names'),
+        asyncRemoveItem('netmonitor_custom_vendors'),
+        asyncRemoveItem('netmonitor_custom_locations'),
+        asyncRemoveItem('netmonitor_saved_locations'),
+        asyncRemoveItem('redmonitor_architectural_floor_plans_v1'),
+        asyncRemoveItem('redmonitor_audit_history'),
+        asyncRemoveItem('redmonitor_audit_unchecked_ids'),
+        asyncRemoveItem('redmonitor_speedtests'),
+        clearAllEncryptedCredentials()
+      ]);
+      logAuditTrailEvent({
+        category: 'system',
+        action: 'Restablecimiento de fábrica ejecutado en navegador',
+        severity: 'critical'
       });
       onAddLog('El sistema ha sido restablecido a los valores de fábrica.', 'success');
       setIsResetSuccess(true);
@@ -275,6 +418,18 @@ export default function ConfigurationPanel({
           </button>
 
           <button
+            onClick={() => setActiveTab('auditoria')}
+            className={`flex-1 lg:flex-none text-left py-2.5 px-3 rounded-md flex items-center gap-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 cursor-pointer ${
+              activeTab === 'auditoria'
+                ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/30 border border-transparent'
+            }`}
+          >
+            <Activity className="h-4 w-4" />
+            <span>Registro de Auditoría (Logs)</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('respaldo')}
             className={`flex-1 lg:flex-none text-left py-2.5 px-3 rounded-md flex items-center gap-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 cursor-pointer ${
               activeTab === 'respaldo'
@@ -283,7 +438,7 @@ export default function ConfigurationPanel({
             }`}
           >
             <Database className="h-4 w-4" />
-            <span>Respaldo y Recuperación</span>
+            <span>Respaldo y Bóveda Cifrada</span>
           </button>
 
           <button
@@ -461,21 +616,36 @@ export default function ConfigurationPanel({
             </div>
           )}
 
+          {activeTab === 'auditoria' && (
+            <div className="glass-panel rounded-lg p-6 border border-slate-800/80 space-y-4 animate-fade-in" id="settings-audit-trail-tab">
+              <div>
+                <h3 className="text-base font-bold text-white font-display flex items-center gap-2">
+                  <Activity className="h-4.5 w-4.5 text-cyan-400" />
+                  Registro Persistente de Auditoría de Operadores (Audit Trail)
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Trazabilidad histórica en servidor de inicios de sesión, gestión de usuarios, acceso a credenciales, exportaciones de reportes y cambios de seguridad.
+                </p>
+              </div>
+              <AuditTrailViewer currentUserRole={currentUser.role} onAddLog={onAddLog} />
+            </div>
+          )}
+
           {activeTab === 'respaldo' && (
             <div className="glass-panel rounded-lg p-6 border border-slate-800/80 space-y-6 animate-fade-in" id="settings-backup-tab">
               <div>
                 <h3 className="text-base font-bold text-white font-display flex items-center gap-2">
                   <Database className="h-4.5 w-4.5 text-cyan-400" />
-                  Respaldo y Restauración Total del Sistema
+                  Respaldo Portátil Cifrado (.rmbackup) y Restauración del Sistema
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Exporte un archivo de seguridad con todas las personalizaciones, dispositivos locales, historiales de auditorías y métricas guardadas en este navegador, o restaure una base de datos previa para clonar la configuración.
+                  Exporte una bóveda portátil protegida con contraseña (AES-GCM-256 + PBKDF2) que incluye credenciales de dispositivos, planos arquitectónicos, ubicaciones offline, nombres personalizados e historial.
                 </p>
               </div>
 
               {isRestoreSuccess ? (
-                <div className="flex flex-col items-center justify-center py-10 space-y-4 bg-emerald-950/15 border border-emerald-500/30 rounded-lg text-center p-6 animate-pulse">
-                  <CheckCircle2 className="h-16 w-16 text-emerald-400 animate-bounce" />
+                <div className="flex flex-col items-center justify-center py-10 space-y-4 bg-emerald-950/15 border border-emerald-500/30 rounded-lg text-center p-6">
+                  <CheckCircle2 className="h-16 w-16 text-emerald-400" />
                   <div className="space-y-1">
                     <h4 className="text-lg font-bold text-white">¡Restauración Completada con Éxito!</h4>
                     <p className="text-xs text-slate-400 max-w-md">
@@ -488,8 +658,8 @@ export default function ConfigurationPanel({
                   </div>
                 </div>
               ) : isResetSuccess ? (
-                <div className="flex flex-col items-center justify-center py-10 space-y-4 bg-rose-950/15 border border-rose-500/30 rounded-lg text-center p-6 animate-pulse">
-                  <ShieldAlert className="h-16 w-16 text-rose-500 animate-bounce" />
+                <div className="flex flex-col items-center justify-center py-10 space-y-4 bg-rose-950/15 border border-rose-500/30 rounded-lg text-center p-6">
+                  <ShieldAlert className="h-16 w-16 text-rose-500" />
                   <div className="space-y-1">
                     <h4 className="text-lg font-bold text-white">¡Valores de Fábrica Restablecidos!</h4>
                     <p className="text-xs text-slate-400 max-w-md">
@@ -503,66 +673,126 @@ export default function ConfigurationPanel({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {/* GENERAR RESPALDO */}
+                  {/* GENERAR RESPALDO PORTATIL CIFRADO + JSON */}
                   <div className="p-5 rounded-lg border border-slate-800 bg-slate-950/40 flex flex-col justify-between space-y-4">
                     <div className="space-y-2">
-                      <span className="text-[10px] uppercase font-mono tracking-wider text-cyan-400 font-semibold bg-cyan-950/35 border border-cyan-800/30 px-2 py-0.5 rounded">Generar Respaldo Local</span>
-                      <h4 className="text-sm font-bold text-white">Exportar Estado del Monitor</h4>
+                      <span className="text-[10px] uppercase font-mono tracking-wider text-cyan-400 font-semibold bg-cyan-950/35 border border-cyan-800/30 px-2 py-0.5 rounded">Exportación Portátil Segura</span>
+                      <h4 className="text-sm font-bold text-white">Bóveda Cifrada (.rmbackup)</h4>
                       <p className="text-[11px] text-slate-400 leading-relaxed">
-                        Compila de forma segura todos los datos en un único archivo JSON encriptado lógicamente para respaldar la telemetría de red.
+                        Migra credenciales de dispositivos, planos arquitectónicos multi-piso, ubicaciones offline y personalizaciones a cualquier equipo con contraseña propia.
                       </p>
 
-                      {/* Stats preview */}
+                      {/* Real IndexedDB + localStorage Stats preview */}
                       <div className="pt-3 space-y-1.5 border-t border-slate-800/60 mt-3 text-[11px] font-mono">
                         <div className="flex justify-between text-slate-400">
-                          <span>Nombres personalizados:</span>
-                          <span className="text-white font-bold">{stats.names}</span>
+                          <span>Nombres / Fabricantes editados:</span>
+                          <span className="text-white font-bold tabular-nums">{stats.names} / {stats.vendors}</span>
                         </div>
                         <div className="flex justify-between text-slate-400">
-                          <span>Fabricantes deducidos:</span>
-                          <span className="text-white font-bold">{stats.vendors}</span>
+                          <span>Credenciales cifradas:</span>
+                          <span className="text-amber-300 font-bold tabular-nums">{stats.credentials}</span>
                         </div>
                         <div className="flex justify-between text-slate-400">
-                          <span>Dispositivos registrados:</span>
-                          <span className="text-white font-bold">{stats.devices}</span>
+                          <span>Planos arquitectónicos (pisos):</span>
+                          <span className="text-cyan-300 font-bold tabular-nums">{stats.floorPlans}</span>
                         </div>
                         <div className="flex justify-between text-slate-400">
                           <span>Pruebas de velocidad:</span>
-                          <span className="text-white font-bold">{stats.speedtests}</span>
+                          <span className="text-white font-bold tabular-nums">{stats.speedtests}</span>
                         </div>
                         <div className="flex justify-between text-slate-400">
                           <span>Auditorías en historial:</span>
-                          <span className="text-white font-bold">{stats.audits}</span>
+                          <span className="text-white font-bold tabular-nums">{stats.audits}</span>
                         </div>
                         <div className="flex justify-between text-slate-400">
-                          <span>Sedes y ubicaciones:</span>
-                          <span className="text-white font-bold">{stats.locations}</span>
+                          <span>Sedes y ubicaciones offline:</span>
+                          <span className="text-white font-bold tabular-nums">{stats.locations}</span>
                         </div>
                       </div>
                     </div>
 
-                    <button
-                      onClick={exportBackup}
-                      className="bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-slate-950 font-bold py-2 px-3 rounded-md text-xs flex items-center justify-center gap-2 cursor-pointer transition-all w-full shadow-md"
-                    >
-                      <DownloadCloud className="h-4.5 w-4.5" />
-                      Descargar Respaldo (.json)
-                    </button>
+                    <div className="space-y-2 pt-2 border-t border-slate-800/60">
+                      <label className="text-[10px] font-mono uppercase text-slate-400 block">
+                        Contraseña de Cifrado (.rmbackup, mín. 6 caracteres):
+                      </label>
+                      <input
+                        type="password"
+                        value={vaultExportPassphrase}
+                        onChange={(e) => setVaultExportPassphrase(e.target.value)}
+                        placeholder="Ej: MiClaveSegura2026"
+                        className="w-full bg-slate-950 border border-slate-700 rounded px-3 py-1.5 text-xs text-slate-100 font-mono focus:outline-hidden focus:border-cyan-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={exportEncryptedVaultBackup}
+                        disabled={isProcessingVault}
+                        className="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-bold py-2 px-3 rounded-md text-xs flex items-center justify-center gap-2 cursor-pointer transition-all w-full shadow-md"
+                      >
+                        <Lock className="h-4 w-4" />
+                        <span>{isProcessingVault ? 'Cifrando Bóveda...' : 'Exportar Bóveda Cifrada (.rmbackup)'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={exportBackup}
+                        className="bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-semibold py-1.5 px-3 rounded-md text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-all w-full"
+                      >
+                        <DownloadCloud className="h-3.5 w-3.5 text-slate-400" />
+                        <span>Respaldo Rápido Ligero (.json)</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {/* RESTAURAR RESPALDO */}
+                  {/* RESTAURAR RESPALDO (.rmbackup o .json) */}
                   <div className="p-5 rounded-lg border border-slate-800 bg-slate-950/40 flex flex-col justify-between space-y-4">
                     <div className="space-y-2">
                       <span className="text-[10px] uppercase font-mono tracking-wider text-purple-400 font-semibold bg-purple-950/20 border border-purple-800/30 px-2 py-0.5 rounded">Restauración de Punto</span>
-                      <h4 className="text-sm font-bold text-white">Restaurar Copia de Seguridad</h4>
+                      <h4 className="text-sm font-bold text-white">Restaurar Bóveda o Copia JSON</h4>
                       <p className="text-[11px] text-slate-400 leading-relaxed">
-                        Cargue un archivo `.json` de respaldo previamente generado por esta aplicación para restablecer o clonar todo el sistema.
+                        Cargue un archivo cifrado `.rmbackup` (con clave) o un respaldo heredado `.json` para restablecer o migrar el entorno completo.
                       </p>
 
-                      {pendingBackup ? (
+                      {pendingEncryptedEnvelope ? (
+                        <div className="pt-3 border-t border-slate-800/60 mt-3 space-y-3 animate-fade-in">
+                          <div className="bg-slate-900/70 border border-cyan-500/30 rounded p-3 text-[11px] font-mono space-y-1">
+                            <span className="text-cyan-400 font-bold flex items-center gap-1.5">
+                              <KeyRound className="h-3.5 w-3.5" />
+                              Bóveda Cifrada .rmbackup Detectada
+                            </span>
+                            <div className="flex justify-between text-slate-400">
+                              <span>Algoritmo:</span>
+                              <span className="text-slate-200">{pendingEncryptedEnvelope.cipher}</span>
+                            </div>
+                            <div className="flex justify-between text-slate-400">
+                              <span>Exportado:</span>
+                              <span className="text-slate-200">{new Date(pendingEncryptedEnvelope.exportedAt).toLocaleString()}</span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-mono uppercase text-slate-300 block">
+                              Contraseña de la Bóveda:
+                            </label>
+                            <input
+                              type="password"
+                              autoFocus
+                              value={vaultImportPassphrase}
+                              onChange={(e) => setVaultImportPassphrase(e.target.value)}
+                              placeholder="Ingrese contraseña..."
+                              className="w-full bg-slate-950 border border-cyan-500/50 rounded px-3 py-1.5 text-xs text-slate-100 font-mono focus:outline-hidden"
+                            />
+                          </div>
+
+                          {importError && (
+                            <p className="text-[11px] text-rose-400 font-mono bg-rose-950/30 border border-rose-900/40 rounded px-2.5 py-1.5">
+                              {importError}
+                            </p>
+                          )}
+                        </div>
+                      ) : pendingBackup ? (
                         <div className="pt-3 border-t border-slate-800/60 mt-3 space-y-2 animate-fade-in">
                           <div className="bg-slate-900/60 border border-slate-800 rounded p-3 text-[11px] font-mono space-y-1">
-                            <span className="text-purple-400 font-bold block">Respaldo Encontrado:</span>
+                            <span className="text-purple-400 font-bold block">Respaldo JSON Encontrado:</span>
                             <div className="flex justify-between text-slate-400">
                               <span>Fecha creación:</span>
                               <span className="text-white text-[10px]">{new Date(pendingBackup.timestamp).toLocaleString()}</span>
@@ -579,7 +809,7 @@ export default function ConfigurationPanel({
 
                           <div className="flex gap-2 items-start bg-amber-950/20 border border-amber-900/30 p-2 rounded text-[10.5px] text-amber-400">
                             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                            <span>Atención: Al confirmar se reemplazará toda la configuración de dispositivos, auditorías e historiales actuales de forma inmediata.</span>
+                            <span>Atención: Al confirmar se reemplazará toda la configuración actual de forma inmediata.</span>
                           </div>
                         </div>
                       ) : (
@@ -587,10 +817,10 @@ export default function ConfigurationPanel({
                           <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-800 hover:border-cyan-500/50 bg-slate-900/10 hover:bg-slate-900/30 rounded-lg p-6 cursor-pointer transition-all group">
                             <UploadCloud className="h-8 w-8 text-slate-500 group-hover:text-cyan-400 transition-colors" />
                             <span className="text-xs font-semibold text-slate-300 mt-2">Haga clic para examinar</span>
-                            <span className="text-[10px] text-slate-500 mt-1">Soporta archivos .json de NetMonitor</span>
+                            <span className="text-[10px] text-slate-500 mt-1">Soporta archivos cifrados .rmbackup y .json</span>
                             <input
                               type="file"
-                              accept=".json"
+                              accept=".rmbackup,.json"
                               onChange={handleFileImport}
                               className="hidden"
                             />
@@ -602,7 +832,30 @@ export default function ConfigurationPanel({
                       )}
                     </div>
 
-                    {pendingBackup ? (
+                    {pendingEncryptedEnvelope ? (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingEncryptedEnvelope(null);
+                            setVaultImportPassphrase('');
+                            setImportError(null);
+                          }}
+                          className="flex-1 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 py-2 rounded-md text-xs font-bold cursor-pointer transition-colors"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={confirmEncryptedRestore}
+                          disabled={isProcessingVault || !vaultImportPassphrase}
+                          className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 py-2 rounded-md text-xs font-bold cursor-pointer transition-all flex items-center justify-center gap-1.5"
+                        >
+                          <Check className="h-4 w-4" />
+                          <span>{isProcessingVault ? 'Descifrando...' : 'Descifrar y Restaurar'}</span>
+                        </button>
+                      </div>
+                    ) : pendingBackup ? (
                       <div className="flex gap-2">
                         <button
                           onClick={() => { setPendingBackup(null); setImportError(null); }}
@@ -620,7 +873,7 @@ export default function ConfigurationPanel({
                       </div>
                     ) : (
                       <div className="text-center text-[10px] text-slate-500 italic">
-                        Cargue un archivo para habilitar la restauración del sistema.
+                        Cargue un archivo .rmbackup o .json para habilitar la restauración.
                       </div>
                     )}
                   </div>

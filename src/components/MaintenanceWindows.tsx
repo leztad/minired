@@ -3,6 +3,8 @@ import {
   Calendar, Clock, ShieldCheck, BellOff, Bell, Plus, Trash2,
   AlertCircle, CheckCircle2, RefreshCw, X, Play, ShieldAlert, Cpu
 } from 'lucide-react';
+import { useConfirmDialog } from './ConfirmDialogModal';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface MaintenanceWindow {
   id: string;
@@ -25,6 +27,7 @@ export interface QuickMute {
 }
 
 export default function MaintenanceWindows() {
+  const { confirmAction, dialogElement } = useConfirmDialog();
   const [windows, setWindows] = useState<MaintenanceWindow[]>([]);
   const [quickMutes, setQuickMutes] = useState<QuickMute[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -51,8 +54,8 @@ export default function MaintenanceWindows() {
     setIsLoading(true);
     try {
       const [resWin, resMute] = await Promise.all([
-        fetch('/api/maintenance/windows'),
-        fetch('/api/maintenance/quick-mutes')
+        apiFetch('/api/maintenance/windows'),
+        apiFetch('/api/maintenance/quick-mutes')
       ]);
       if (resWin.ok) setWindows(await resWin.json());
       if (resMute.ok) setQuickMutes(await resMute.json());
@@ -71,7 +74,7 @@ export default function MaintenanceWindows() {
     e.preventDefault();
     if (!quickIp) return;
     try {
-      const res = await fetch('/api/maintenance/quick-mute', {
+      const res = await apiFetch('/api/maintenance/quick-mute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -94,7 +97,7 @@ export default function MaintenanceWindows() {
 
   const handleRemoveQuickMute = async (ip: string) => {
     try {
-      const res = await fetch(`/api/maintenance/quick-mute/${ip}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/maintenance/quick-mute/${ip}`, { method: 'DELETE' });
       if (res.ok) {
         const data = await res.json();
         setQuickMutes(data.quickMutes || []);
@@ -120,7 +123,7 @@ export default function MaintenanceWindows() {
         suppressNotifications: formData.suppressNotifications
       };
 
-      const res = await fetch('/api/maintenance/windows', {
+      const res = await apiFetch('/api/maintenance/windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newWin)
@@ -146,9 +149,16 @@ export default function MaintenanceWindows() {
   };
 
   const handleDeleteWindow = async (id: string) => {
-    if (!confirm('¿Eliminar esta ventana de mantenimiento?')) return;
+    const confirmed = await confirmAction({
+      title: 'Eliminar Ventana de Mantenimiento',
+      message: '¿Eliminar esta ventana de mantenimiento?',
+      confirmText: 'Eliminar',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
     try {
-      const res = await fetch(`/api/maintenance/windows/${id}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/maintenance/windows/${id}`, { method: 'DELETE' });
       if (res.ok) {
         const data = await res.json();
         setWindows(data.windows || []);
@@ -161,7 +171,7 @@ export default function MaintenanceWindows() {
   const handleToggleActive = async (win: MaintenanceWindow) => {
     try {
       const updated = { ...win, active: !win.active };
-      const res = await fetch('/api/maintenance/windows', {
+      const res = await apiFetch('/api/maintenance/windows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updated)
@@ -509,6 +519,7 @@ export default function MaintenanceWindows() {
           </div>
         </div>
       )}
+      {dialogElement}
     </div>
   );
 }

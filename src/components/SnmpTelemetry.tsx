@@ -6,6 +6,7 @@ import {
   ChevronDown, ChevronRight, Copy, Check, Lock
 } from 'lucide-react';
 import { Device } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface SnmpInterfaceData {
   index: number;
@@ -128,7 +129,7 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
         };
       }
 
-      const res = await fetch('/api/snmp/telemetry', {
+      const res = await apiFetch('/api/snmp/telemetry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -177,7 +178,7 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
     setIsQueryingOid(true);
 
     try {
-      const res = await fetch('/api/snmp/query-oid', {
+      const res = await apiFetch('/api/snmp/query-oid', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -459,13 +460,13 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
         {telemetry && (
           <div className="mt-3 pt-3 border-t border-slate-800/50 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold ${
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
                 telemetry.isLiveSnmp 
-                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
-                  : 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20'
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' 
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
               }`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${telemetry.isLiveSnmp ? 'bg-emerald-500 animate-ping' : 'bg-cyan-500'}`} />
-                {telemetry.isLiveSnmp ? 'AGENTE SNMP EN VIVO (UDP 161)' : 'PERFIL DE TELEMETRÍA ASISTIDO'}
+                <span className={`w-1.5 h-1.5 rounded-full ${telemetry.isLiveSnmp ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                {telemetry.isLiveSnmp ? 'TELEMETRÍA REAL SNMP (UDP 161)' : 'MODO SIMULADO / FALLBACK (SIN RESPUESTA UDP 161)'}
               </span>
 
               {telemetry.version === '3' && (

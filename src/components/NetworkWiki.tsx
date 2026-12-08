@@ -1046,6 +1046,152 @@ export default function NetworkWiki() {
         'Presione "Agregar a Monitoreo" para registrar el host en la matriz de seguimiento continuo.',
         'Configure alertas en "Notificaciones" para recibir avisos automáticos 7 días antes de la expiración.'
       ]
+    },
+    {
+      id: 'guia-auditoria-checklist-credenciales',
+      category: 'guide',
+      title: 'Auditoría de Red: Checklist Selectivo, Ubicación Post-Escaneo y Credenciales Cifradas',
+      tags: ['Auditoría', 'Checklist', 'Credenciales', 'AES-GCM', 'PDF', 'Excel', 'Ubicación'],
+      summary: 'Documentación del flujo de auditoría: edición de sede después del escaneo, bóveda de usuario/clave por equipo y exportación filtrada por checklist.',
+      content: `El módulo de **Auditorías de Red** permite documentar de principio a fin una auditoría técnica sin perder el contexto físico ni exponer contraseñas en texto claro en el navegador.
+
+      ### 1. Ubicación Física Post-Escaneo (Sin límite estricto de longitud):
+      * Incluso después de haber finalizado un barrido ICMP/ARP, puede presionar **Escribir / Cambiar Ubicación** en la cabecera de Auditoría o hacer clic directo sobre la celda **Ubicación Física** de cualquier dispositivo.
+      * Soporta nombres descriptivos completos (ej. *Sede Principal - Datacenter Piso 2 - Rack Telecom*) y los refleja automáticamente en las cabeceras y tablas del PDF y Excel.
+
+      ### 2. Usuario y Clave por Dispositivo (Cifrado Local + Copia Segura):
+      * Cada fila dispone de columnas **Usuario** y **Clave** almacenadas localmente mediante **AES-GCM** en almacenamiento persistente.
+      * Incluye botón global **Mostrar / Ocultar Claves**, selector **Incluir Usuario/Clave en Reportes (SÍ/NO)**, y botones de **Copia Rápida** junto a cada credencial; al copiar una clave, el portapapeles se limpia automáticamente a los **15 segundos** y se registra el acceso en el Audit Trail.
+
+      ### 3. Checklist Selectivo de Exportación (PDF / Excel / CSV / JSON):
+      * Utilice las casillas de verificación de la primera columna (o los accesos **Marcar todos**, **Desmarcar todos**, **Filtrar solo marcados**).
+      * **Únicamente los dispositivos con check activo** serán compilados en los archivos PDF, PDF Unificado (+ Plano), Excel, CSV y Markdown.`,
+      steps: [
+        'Ejecute un escaneo de red y, si es necesario, presione "Escribir / Cambiar Ubicación" para asignar la sede exacta tras el escaneo.',
+        'Registre el Usuario y la Clave de acceso en los equipos administrables (routers, switches, NVRs, APs) o cópielos con un clic.',
+        'Marque únicamente los dispositivos que desea entregar en el informe utilizando el Checklist de Exportación.',
+        'Decida si desea ocultar o incluir las columnas de Usuario/Clave antes de generar el PDF o Excel.'
+      ]
+    },
+    {
+      id: 'guia-plano-arquitectonico-multipiso',
+      category: 'guide',
+      title: 'Plano Arquitectónico Multi-Piso, Convenciones de Símbolos y Exportación PDF Numerada',
+      tags: ['Plano Arquitectónico', 'Multi-Piso', 'Convenciones', 'PDF', 'Símbolos', 'Mapa Físico'],
+      summary: 'Cómo subir planos arquitectónicos por piso, definir la leyenda de convenciones y generar PDFs limpios solo con símbolos y números.',
+      content: `La pestaña **Plano Arquitectónico y Convenciones** dentro de Auditorías permite documentar gráficamente dónde está instalado físicamente cada equipo de red.
+
+      ### 1. Soporte Multi-Piso e Imágenes por Nivel:
+      * Use **Agregar Piso / Plano** o **Duplicar** para crear pestañas independientes (ej: *Piso 1 - Recepción*, *Piso 2 - Oficinas*, *Bodega*). Duplicar copia automáticamente su catálogo de convenciones personalizado.
+      * Cargue una imagen PNG, JPG o SVG del plano por piso mediante selector o arrastrando el archivo sobre el lienzo.
+
+      ### 2. Convenciones Personalizadas y Ubicación de Equipos:
+      * Cree o edite convenciones indicando **Símbolo**, **Color**, **Nombre** y **Significado Técnico** (ej. *Cámara IP CCTV*, *Switch Core PoE*, *Access Point WiFi*).
+      * Seleccione un equipo del inventario y haga clic sobre su posición en el plano (o arrástrelo directamente).
+
+      ### 3. PDF Limpio (Solo Símbolos + Números sobre el Plano):
+      * Al exportar **Exportar Plano PDF**, **PDF Todos los Pisos** o **PDF Completo (+ Plano)**, sobre la imagen arquitectónica se dibujan **únicamente los símbolos de convención con su número correlativo (#1, #2, #3...)**, omitiendo direcciones IP sobre el dibujo para mantener máxima legibilidad.
+      * Inmediatamente después, se anexa la **Leyenda de Convenciones** y la **Tabla Numerada de Referencia** (# -> IP -> Host -> Ubicación).`,
+      steps: [
+        'Entre a Auditorías de Red -> Plano Arquitectónico y Convenciones.',
+        'Cree los pisos necesarios ("Agregar Piso / Plano" o "Duplicar") y suba la imagen del plano en cada nivel.',
+        'Personalice las convenciones explicando qué representa cada símbolo y color.',
+        'Ubique cada dispositivo sobre el plano y exporte el PDF Individual, Multipiso o PDF Completo (+ Plano).'
+      ]
+    },
+    {
+      id: 'guia-comparador-diff-auditorias',
+      category: 'guide',
+      title: 'Comparador de Auditorías (Diff) y Detección de Cambios de MAC (Anti-Spoofing)',
+      tags: ['Diff', 'Comparador', 'Baseline', 'Spoofing', 'MAC', 'Drift', 'Auditoría'],
+      summary: 'Cómo contrastar el escaneo actual frente a una auditoría histórica o una ubicación offline guardada.',
+      content: `El sub-módulo **Comparar Auditorías (Diff)** cruza el inventario vivo actual contra cualquier captura previa almacenada en **Historial de Auditorías** o **Ubicaciones Offline**.
+
+      ### Categorías Analizadas Automáticamente:
+      * **Equipos Nuevos en Red**: Dispositivos activos que no figuraban en la línea base seleccionada.
+      * **Ausentes o Caídos**: Equipos presentes anteriormente que dejaron de responder.
+      * **Cambios de MAC en la misma IP**: Alerta crítica cuando una dirección IP conocida pasa a responder desde una dirección MAC distinta (posible reemplazo no documentado o ataque ARP Spoofing).
+      * **Cambios de Host, Fabricante o Ubicación** y **Variaciones de Latencia (±25 ms)** entre la toma base y la actual.`,
+      steps: [
+        'Guarde una línea base con "Guardar Reporte" o desde "Ubicaciones Offline".',
+        'En Auditorías de Red, abra la pestaña "Comparar Auditorías (Diff)".',
+        'Seleccione la auditoría o sede de referencia en el desplegable superior.',
+        'Revise las tarjetas de diferencias y descargue el resumen en "Exportar Diff JSON" si lo requiere.'
+      ]
+    },
+    {
+      id: 'how-to-ipam-reservas-dhcp',
+      category: 'how-to',
+      title: 'Cómo usar el Gestor IPAM de Subred y exportar reservas DHCP (MikroTik / Cisco IOS)',
+      tags: ['IPAM', 'DHCP', 'MikroTik', 'Cisco IOS', 'Subred', 'Reservas', 'RouterOS'],
+      summary: 'Matriz visual .1 a .254 por subred para detectar IPs libres o conflictos y generar comandos DHCP listos para pegar.',
+      content: `La pestaña **IPAM & Reservas DHCP** dentro de Auditorías convierte el inventario escaneado en una matriz visual de direcciones IP para planificar asignaciones estáticas sin colisiones.
+
+      ### Estados de la Matriz IPAM:
+      * **Ocupado OK (Verde)**, **Advertencia (Ámbar)**, **Caído (Rojo)**, **Conflicto MAC (Fucsia)** y **Disponible (Gris)**.
+      * Al hacer clic en cualquier celda (\`.1\` a \`.254\`), el **Inspector de Dirección IP** muestra MAC, fabricante, host, ubicación física y latencia.
+
+      ### Exportador Automático de Reservas DHCP:
+      * Genere en un clic scripts listos para router con todos los equipos activos que poseen MAC válida en formatos **MikroTik RouterOS (\`.rsc\`)**, **Cisco IOS Pool (\`.txt\`)** o **CSV**.`,
+      steps: [
+        'Abra Auditorías de Red -> IPAM & Reservas DHCP.',
+        'Elija la subred escaneada y filtre por estado (Disponible, Conflicto, Ocupado, etc.).',
+        'Inspeccione cualquier celda para verificar disponibilidad antes de asignar una IP fija.',
+        'Seleccione MikroTik RouterOS, Cisco IOS o CSV y presione "Copiar Script" o "Descargar".'
+      ]
+    },
+    {
+      id: 'how-to-boveda-portatil-rmbackup',
+      category: 'how-to',
+      title: 'Cómo crear y restaurar Respaldos Portátiles Cifrados (.rmbackup AES-GCM-256)',
+      tags: ['Respaldo', '.rmbackup', 'Bóveda', 'AES-GCM', 'PBKDF2', 'Migración', 'Backup'],
+      summary: 'Proteja y traslade credenciales de equipos, planos arquitectónicos multi-piso, ubicaciones offline e historial en un único archivo cifrado.',
+      content: `En **Configuración Global -> Respaldo y Bóveda Cifrada**, RedMonitor permite generar un paquete portátil **\`.rmbackup\`** cifrado con **PBKDF2 (100,000 iteraciones SHA-256) + AES-GCM-256** a partir de una contraseña elegida por usted.
+
+      ### ¿Qué incluye la Bóveda \`.rmbackup\`?
+      * Todas las credenciales de dispositivos (**usuario y clave**) descifradas temporalmente y re-cifradas bajo su contraseña portátil.
+      * Todos los **planos arquitectónicos multi-piso** (imágenes, marcadores y convenciones).
+      * **Ubicaciones Offline**, nombres personalizados, fabricantes editados, historial de auditorías y pruebas de velocidad.
+      * Mantiene compatibilidad para restaurar archivos **\`.json\`** antiguos.`,
+      steps: [
+        'Vaya a Configuración -> Respaldo y Bóveda Cifrada.',
+        'Ingrese una contraseña de al menos 6 caracteres en "Exportar Bóveda Cifrada (.rmbackup)" y guárdela en lugar seguro.',
+        'Para migrar a otro navegador o PC, cargue el archivo .rmbackup en el panel derecho e ingrese la misma contraseña.',
+        'Confirme la restauración; el sistema recargará todos los módulos de IndexedDB y configuración automáticamente.'
+      ]
+    },
+    {
+      id: 'guia-audit-trail-seguridad',
+      category: 'guide',
+      title: 'Registro Persistente de Auditoría (Audit Trail) y Endurecimiento de Sesión',
+      tags: ['Audit Trail', 'Logs', 'Seguridad', 'PBKDF2', 'RBAC', 'Trazabilidad'],
+      summary: 'Cómo consultar la bitácora del servidor con inicios de sesión, exportaciones, respaldos y copias de credenciales.',
+      content: `RedMonitor registra de forma persistente en el servidor cada evento operativo sensible mediante **Audit Trail** (\`Configuración -> Registro de Auditoría (Logs)\`).
+
+      ### Controles de Seguridad Activos:
+      * **Cifrado de Cuentas PBKDF2-SHA512 (100,000 iteraciones)** con actualización automática transparente de cuentas heredadas al iniciar sesión.
+      * **Tokens de Sesión con Expiración (24 horas)** e inyección automática segura de cabeceras \`Authorization: Bearer\` hacia todas las rutas operativas del backend.
+      * **Trazabilidad en Audit Trail**: Registra inicios de sesión válidos o fallidos, alta/baja de usuarios, copia o edición de credenciales, exportación de reportes PDF, generación/restauración de bóvedas \`.rmbackup\` y cambios en listas blancas MAC.`,
+      steps: [
+        'Abra Configuración -> Registro de Auditoría (Logs).',
+        'Filtre por categoría (Autenticación, Credenciales, Exportaciones, Respaldos, Seguridad) o busque por usuario/IP.',
+        'Exporte el registro completo en formato CSV para auditorías externas de cumplimiento.'
+      ]
+    },
+    {
+      id: 'qa-telemetria-snmp-vivo-vs-simulado',
+      category: 'qa',
+      title: '¿Cómo distinguir Telemetría Real SNMP (UDP 161) del Modo Simulado / Fallback?',
+      tags: ['SNMP', 'UDP 161', 'LLDP', 'CDP', 'Simulado', 'Telemetría Real'],
+      summary: 'Explicación de las etiquetas de estado en Telemetría SNMP y Topología Capa 2 para no confundir datos reales con fallback.',
+      content: `Cuando un equipo consultado tiene habilitado el agente SNMP en UDP 161 con la comunidad v1/v2c o credenciales SNMPv3 USM correctas, RedMonitor muestra una insignia verde explícita: **TELEMETRÍA REAL SNMP (UDP 161)** o **DESCUBRIMIENTO REAL (LLDP / CDP)**.
+
+      Si el host objetivo no responde en UDP:161 (por firewall, SNMP deshabilitado o ejecución dentro de un entorno aislado sin acceso L2 directo), el panel cambia automáticamente a una insignia ámbar clara: **MODO SIMULADO / FALLBACK (SIN RESPUESTA UDP 161)**, evitando falsos positivos y dejando constancia de que los valores mostrados son una referencia estructural asistida.`,
+      steps: [
+        'Verifique la insignia superior debajo de la barra de parámetros en Telemetría SNMP o Topología de Switches.',
+        'Verde = Datos leídos en vivo desde el agente SNMP del dispositivo.',
+        'Ámbar = Modo Simulado / Fallback porque el dispositivo no respondió en UDP:161.'
+      ]
     }
   ];
 
@@ -1339,10 +1485,34 @@ export default function NetworkWiki() {
         <div className="flex flex-wrap items-center gap-3">
           <a
             href="#wiki-search-input"
-            onClick={() => { setSearchTerm('Móvil'); setSelectedCategory('guide'); }}
+            onClick={() => { setSearchTerm('Plano'); setSelectedCategory('guide'); }}
             className="hover:text-cyan-400 hover:underline cursor-pointer"
           >
-            Acceso Móvil / QR
+            Plano Multi-Piso
+          </a>
+          <span>•</span>
+          <a
+            href="#wiki-search-input"
+            onClick={() => { setSearchTerm('IPAM'); setSelectedCategory('how-to'); }}
+            className="hover:text-cyan-400 hover:underline cursor-pointer"
+          >
+            IPAM & DHCP
+          </a>
+          <span>•</span>
+          <a
+            href="#wiki-search-input"
+            onClick={() => { setSearchTerm('.rmbackup'); setSelectedCategory('how-to'); }}
+            className="hover:text-cyan-400 hover:underline cursor-pointer"
+          >
+            Bóveda .rmbackup
+          </a>
+          <span>•</span>
+          <a
+            href="#wiki-search-input"
+            onClick={() => { setSearchTerm('Diff'); setSelectedCategory('guide'); }}
+            className="hover:text-cyan-400 hover:underline cursor-pointer"
+          >
+            Comparador Diff
           </a>
           <span>•</span>
           <a
@@ -1355,26 +1525,10 @@ export default function NetworkWiki() {
           <span>•</span>
           <a
             href="#wiki-search-input"
-            onClick={() => { setSearchTerm('Telegram'); setSelectedCategory('how-to'); }}
+            onClick={() => { setSearchTerm('Audit Trail'); setSelectedCategory('guide'); }}
             className="hover:text-cyan-400 hover:underline cursor-pointer"
           >
-            Telegram / Discord
-          </a>
-          <span>•</span>
-          <a
-            href="#wiki-search-input"
-            onClick={() => { setSearchTerm('Syslog'); setSelectedCategory('guide'); }}
-            className="hover:text-cyan-400 hover:underline cursor-pointer"
-          >
-            Syslog UDP 514
-          </a>
-          <span>•</span>
-          <a
-            href="#wiki-search-input"
-            onClick={() => { setSearchTerm('PoE'); setSelectedCategory('qa'); }}
-            className="hover:text-cyan-400 hover:underline cursor-pointer"
-          >
-            Switches PoE
+            Audit Trail
           </a>
         </div>
       </div>

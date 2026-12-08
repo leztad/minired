@@ -5,6 +5,7 @@ import {
   Cpu, Server, Activity, Terminal, Brain, Gauge, ShieldCheck, Layers, HelpCircle,
   Copy, Check, Radio, Bell, Network
 } from 'lucide-react';
+import { useConfirmDialog } from './ConfirmDialogModal';
 
 interface DBUser {
   id: string;
@@ -41,6 +42,7 @@ export const AVAILABLE_FEATURES = [
 ];
 
 export default function UserManagement({ authToken, currentUser, onAddLog, enabledFeatures, onUpdateFeatures }: UserManagementProps) {
+  const { confirmAction, dialogElement } = useConfirmDialog();
   const [users, setUsers] = useState<DBUser[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -296,7 +298,14 @@ export default function UserManagement({ authToken, currentUser, onAddLog, enabl
       return;
     }
 
-    if (!window.confirm(`¿Está seguro de que desea eliminar permanentemente al usuario "${name}"?`)) {
+    const confirmed = await confirmAction({
+      title: 'Eliminar Usuario',
+      message: `¿Está seguro de que desea eliminar permanentemente al usuario "${name}"?`,
+      confirmText: 'Eliminar Usuario',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) {
       return;
     }
 
@@ -1035,6 +1044,7 @@ export default function UserManagement({ authToken, currentUser, onAddLog, enabl
           </div>
         </div>
       )}
+      {dialogElement}
     </div>
   );
 }

@@ -25,6 +25,11 @@ import type { LocationProfile } from './components/OfflineLocationsManager';
 import { CctvDiagnosticModal } from './components/CctvDiagnosticModal';
 import { isWebConfigurableDevice, openDeviceWebInterface, getWebConfigUrl } from './utils/webInterfaceUtils';
 import { scanLocalSubnetFromBrowser, autoDetectPhysicalSubnet } from './utils/browserLanScanner';
+import { loadEncryptedCredentials, saveEncryptedCredentials, clearAllEncryptedCredentials } from './utils/cryptoStorage';
+import { asyncGetItem, asyncSetItem, asyncRemoveItem } from './utils/storageUtils';
+import { applyDeviceCustomizations } from './utils/deviceCustomizationUtils';
+import { useConfirmDialog } from './components/ConfirmDialogModal';
+import { apiFetch } from './utils/apiAuthInterceptor';
 
 // Optimized code-splitting with React.lazy for heavy secondary views
 const TestingCenter = React.lazy(() => import('./components/TestingCenter'));
@@ -165,6 +170,15 @@ export default function App() {
       }
     };
     verifySession();
+
+    const handleExpired = () => {
+      setAuthToken(null);
+      setCurrentUser(null);
+      localStorage.removeItem('netmonitor_auth_token');
+      localStorage.removeItem('netmonitor_auth_user');
+    };
+    window.addEventListener('redmonitor-auth-expired', handleExpired);
+    return () => window.removeEventListener('redmonitor-auth-expired', handleExpired);
   }, [authToken]);
 
   const handleAuthenticated = (token: string, user: { username: string; fullName: string; role: 'admin' | 'auditor' }) => {
@@ -428,14 +442,16 @@ export default function App() {
       });
     }
 
-    fetch('/api/system/version')
-      .then(res => res.json())
-      .then(data => {
-        if (data && data.version) {
-          setSystemVersion(data.version);
-        }
-      })
-      .catch(err => console.warn("Could not fetch system version:", err));
+    if (authToken) {
+      apiFetch('/api/system/version')
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (data && data.version) {
+            setSystemVersion(data.version);
+          }
+        })
+        .catch(err => console.warn("Could not fetch system version:", err));
+    }
 
     fetch('/api/interfaces')
       .then(res => res.json())
@@ -780,14 +796,36 @@ export default function App() {
     }
   });
 
-  const [customCredentials, setCustomCredentials] = useState<Record<string, { usuario?: string; clave?: string }>>(() => {
-    try {
-      const cached = localStorage.getItem('netmonitor_custom_credentials');
-      return cached ? JSON.parse(cached) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [customCredentials, setCustomCredentials] = useState<Record<string, { usuario?: string; clave?: string }>>({});
+  const { confirmAction, dialogElement } = useConfirmDialog();
+
+  // Hydrate encrypted credentials and IndexedDB customizations asynchronously on mount
+  useEffect(() => {
+    let mounted = true;
+    loadEncryptedCredentials().then((creds) => {
+      if (mounted && Object.keys(creds).length > 0) {
+        setCustomCredentials(creds);
+      }
+    });
+    asyncGetItem<Record<string, string>>('netmonitor_custom_names', {}).then((names) => {
+      if (mounted && names && Object.keys(names).length > 0) {
+        setCustomNames((prev) => ({ ...names, ...prev }));
+      }
+    });
+    asyncGetItem<Record<string, string>>('netmonitor_custom_vendors', {}).then((vendors) => {
+      if (mounted && vendors && Object.keys(vendors).length > 0) {
+        setCustomVendors((prev) => ({ ...vendors, ...prev }));
+      }
+    });
+    asyncGetItem<Record<string, string>>('netmonitor_custom_locations', {}).then((locs) => {
+      if (mounted && locs && Object.keys(locs).length > 0) {
+        setCustomLocations((prev) => ({ ...locs, ...prev }));
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   // External API Mac Resolution States
   const [isResolvingVendors, setIsResolvingVendors] = useState<boolean>(false);
@@ -1007,8 +1045,8 @@ export default function App() {
           setCustomNames(newNames);
           setCustomVendors(newVendors);
           
-          localStorage.setItem('netmonitor_custom_names', JSON.stringify(newNames));
-          localStorage.setItem('netmonitor_custom_vendors', JSON.stringify(newVendors));
+          asyncSetItem('netmonitor_custom_names', newNames);
+          asyncSetItem('netmonitor_custom_vendors', newVendors);
           
           addAlert("📤 Inventario personalizado de marcas y apodos importado correctamente.", "success");
         } else {
@@ -1022,54 +1060,42 @@ export default function App() {
     if (importInputRef.current) importInputRef.current.value = '';
   };
 
-  const handleClearCustomizations = () => {
-    if (confirm("¿Estás seguro de que deseas eliminar TODOS los nombres, marcas, ubicaciones y credenciales personalizadas? Esta acción no se puede deshacer.")) {
+  const handleClearCustomizations = async () => {
+    const confirmed = await confirmAction({
+      title: 'Restablecer Personalizaciones',
+      message: '¿Estás seguro de que deseas eliminar TODOS los nombres, marcas, ubicaciones y credenciales personalizadas? Esta acción no se puede deshacer.',
+      confirmText: 'Limpiar Todo',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (confirmed) {
       setCustomNames({});
       setCustomVendors({});
       setCustomLocations({});
       setCustomCredentials({});
-      localStorage.removeItem('netmonitor_custom_names');
-      localStorage.removeItem('netmonitor_custom_vendors');
-      localStorage.removeItem('netmonitor_custom_locations');
-      localStorage.removeItem('netmonitor_custom_credentials');
+      await Promise.all([
+        asyncRemoveItem('netmonitor_custom_names'),
+        asyncRemoveItem('netmonitor_custom_vendors'),
+        asyncRemoveItem('netmonitor_custom_locations'),
+        clearAllEncryptedCredentials()
+      ]);
       addAlert("🗑️ Todas las personalizaciones de red se han restablecido de fábrica.", "success");
     }
   };
 
+  const handleClearCredentials = async () => {
+    setCustomCredentials({});
+    await clearAllEncryptedCredentials();
+    addAlert("🔐 Credenciales de dispositivos eliminadas de la bóveda cifrada local.", "success");
+  };
+
   const processedDevices = useMemo(() => {
-    return devices.map(d => {
-      // Look up custom name: try MAC first, then IP
-      const customName = (d.mac && d.mac !== '—' && customNames[d.mac]) !== undefined
-        ? customNames[d.mac]
-        : customNames[d.ip];
-
-      // Look up custom vendor: try MAC first, then IP
-      const customVendor = (d.mac && d.mac !== '—' && customVendors[d.mac]) !== undefined
-        ? customVendors[d.mac]
-        : customVendors[d.ip];
-
-      // Look up custom physical location: try MAC first, then IP
-      const customLocation = (d.mac && d.mac !== '—' && customLocations[d.mac]) !== undefined
-        ? customLocations[d.mac]
-        : customLocations[d.ip];
-
-      // Look up custom credentials: try MAC first, then IP
-      const customCred = (d.mac && d.mac !== '—' && customCredentials[d.mac]) !== undefined
-        ? customCredentials[d.mac]
-        : customCredentials[d.ip];
-      
-      const resolvedVendor = isGenericVendor(d.vendor)
-        ? resolveVendorByMac(d.mac, d.host, d.ip)
-        : d.vendor!;
-
-      return {
-        ...d,
-        host: customName !== undefined ? customName : d.host,
-        vendor: customVendor !== undefined ? customVendor : resolvedVendor,
-        ubicacion: customLocation !== undefined ? customLocation : (d.ubicacion || locationName || 'Sede Local'),
-        usuario: customCred?.usuario !== undefined ? customCred.usuario : d.usuario,
-        clave: customCred?.clave !== undefined ? customCred.clave : d.clave
-      };
+    return applyDeviceCustomizations(devices, {
+      customNames,
+      customVendors,
+      customLocations,
+      customCredentials,
+      locationName
     });
   }, [devices, customNames, customVendors, customLocations, customCredentials, locationName, apiResolutionsCount]);
   
@@ -1267,7 +1293,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         if (mac && mac !== '—') {
           next[mac] = finalName;
         }
-        localStorage.setItem('netmonitor_custom_names', JSON.stringify(next));
+        asyncSetItem('netmonitor_custom_names', next);
         return next;
       });
       addAlert(`Apodo de dispositivo con IP ${ip} cambiado a "${finalName}".`, 'info');
@@ -1291,7 +1317,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         if (mac && mac !== '—') {
           next[mac] = finalVendor || '—';
         }
-        localStorage.setItem('netmonitor_custom_vendors', JSON.stringify(next));
+        asyncSetItem('netmonitor_custom_vendors', next);
         return next;
       });
       addAlert(`Fabricante de dispositivo con IP ${ip} cambiado a "${finalVendor || 'Autodetectado'}".`, 'info');
@@ -1309,7 +1335,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         if (mac && mac !== '—') {
           next[mac] = finalLocation || '—';
         }
-        localStorage.setItem('netmonitor_custom_locations', JSON.stringify(next));
+        asyncSetItem('netmonitor_custom_locations', next);
         return next;
       });
       addAlert(`Ubicación física del dispositivo ${ip} asignada a: "${finalLocation || locationName || 'Sede Local'}".`, 'info');
@@ -1329,10 +1355,10 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         if (mac && mac !== '—') {
           next[mac] = entry;
         }
-        localStorage.setItem('netmonitor_custom_credentials', JSON.stringify(next));
+        saveEncryptedCredentials(next);
         return next;
       });
-      addAlert(`Credenciales de acceso actualizadas para ${ip} (Usuario: ${cleanUsuario || 'Sin asignar'}).`, 'info');
+      addAlert(`Credenciales de acceso actualizadas y cifradas para ${ip} (Usuario: ${cleanUsuario || 'Sin asignar'}).`, 'info');
     }
   };
 
@@ -5387,7 +5413,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                   >
                     📤 Importar Inventario
                   </button>
-                  {(Object.keys(customNames).length > 0 || Object.keys(customVendors).length > 0) && (
+                  {(Object.keys(customNames).length > 0 || Object.keys(customVendors).length > 0 || Object.keys(customLocations).length > 0 || Object.keys(customCredentials).length > 0) && (
                     <button
                       onClick={handleClearCustomizations}
                       className="text-xs bg-rose-950/20 hover:bg-rose-950/40 border border-rose-900/30 hover:border-rose-500 text-rose-350 font-semibold px-3 py-1.5 rounded transition-all cursor-pointer flex items-center gap-1.5"
@@ -5477,6 +5503,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                 }}
                 onUpdateDeviceLocation={handleUpdateDeviceLocation}
                 onUpdateDeviceCredentials={handleUpdateDeviceCredentials}
+                onClearAllCredentials={handleClearCredentials}
                 initialSubTab={auditSubTab}
               />
             </React.Suspense>
@@ -6664,6 +6691,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         </div>
       )}
 
+      {dialogElement}
     </div>
   );
 }

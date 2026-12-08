@@ -1,28 +1,32 @@
 import React, { useState, useMemo } from 'react';
 import { Sensor } from '../types';
 import { Search, Activity, Heart, ShieldAlert, Cpu } from 'lucide-react';
+import { useDebounce } from '../hooks/useDebounce';
 
 interface SensorTableProps {
   sensors: Sensor[];
   isScanning: boolean;
 }
 
-export default function SensorTable({ sensors, isScanning }: SensorTableProps) {
+function SensorTable({ sensors, isScanning }: SensorTableProps) {
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 180);
   const [selectedStatus, setSelectedStatus] = useState<'Todos' | 'OK' | 'Advertencia' | 'Caído'>('Todos');
 
   const filteredSensors = useMemo(() => {
+    const query = debouncedSearchTerm.toLowerCase().trim();
     return sensors.filter(s => {
       const matchesSearch =
-        s.nombre.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        s.dispositivo.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        s.ip.toLowerCase().includes(searchTerm.toLowerCase());
+        !query ||
+        s.nombre.toLowerCase().includes(query) ||
+        s.dispositivo.toLowerCase().includes(query) ||
+        s.ip.toLowerCase().includes(query);
       
       if (!matchesSearch) return false;
       if (selectedStatus === 'Todos') return true;
       return s.estado === selectedStatus;
     });
-  }, [sensors, searchTerm, selectedStatus]);
+  }, [sensors, debouncedSearchTerm, selectedStatus]);
 
   if (sensors.length === 0) {
     return (
@@ -139,3 +143,5 @@ export default function SensorTable({ sensors, isScanning }: SensorTableProps) {
     </div>
   );
 }
+
+export default React.memo(SensorTable);

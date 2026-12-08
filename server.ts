@@ -12,57 +12,22 @@ import AdmZip from "adm-zip";
 import { exec, execSync } from "child_process";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
-import { queryRealSnmpDevice, generateSynthesizedTelemetry, STANDARD_OIDS } from "./server/snmpService";
-import { discoverLiveSwitchTopology, generateSynthesizedSwitchTopology } from "./server/topologyService";
-import { 
-  getNotificationChannels, 
-  saveNotificationChannels, 
-  sendToChannel, 
-  dispatchAlertToAllChannels, 
-  getDeliveryHistory, 
-  clearDeliveryHistory,
-  type NotificationChannel,
-  type AlertPayload
-} from "./server/notificationService";
-import { 
-  getSyslogEvents, 
-  getTrapEvents, 
-  clearSyslogEvents, 
-  clearTrapEvents, 
-  parseSyslogMessage, 
-  recordTrapEvent,
-  startSyslogServer,
-  startTrapServer
-} from "./server/syslogTrapService";
-import { 
-  getMaintenanceWindows, 
-  saveMaintenanceWindow, 
-  deleteMaintenanceWindow, 
-  getQuickMutes, 
-  setQuickMute, 
-  removeQuickMute, 
-  isDeviceSilenced 
-} from "./server/maintenanceService";
-import { 
-  auditCertificate, 
-  getMonitoredSslSites, 
-  addMonitoredSslSite, 
-  deleteMonitoredSslSite, 
-  runBatchSslAudit 
-} from "./server/sslAuditService";
-import { 
-  getApprovedDevices, 
-  addApprovedDevice, 
-  removeApprovedDevice, 
-  analyzeRogueAndConflicts 
-} from "./server/rogueSecurityService";
-import { generateSlaReport } from "./server/slaReportService";
-import { 
-  getSwitchBackupDevices, 
-  registerSwitchDevice, 
-  addConfigRevision, 
-  computeConfigDiff 
-} from "./server/configBackupService";
+import { startSyslogServer, startTrapServer } from "./server/syslogTrapService";
+import snmpRoutes from "./server/routes/snmpRoutes";
+import notificationsSyslogRoutes from "./server/routes/notificationsSyslogRoutes";
+import securityComplianceRoutes from "./server/routes/securityComplianceRoutes";
+import auditTrailRoutes from "./server/routes/auditTrailRoutes";
+import {
+  authenticate,
+  requireAdmin,
+  createSession,
+  deleteSession,
+  generateSalt,
+  hashPassword,
+  verifyPassword,
+  PBKDF2_ITERATIONS
+} from "./server/authMiddleware";
+import { recordAuditEvent } from "./server/auditTrailService";
 
 dotenv.config();
 
@@ -88,24 +53,13 @@ interface DBUser {
   fullName: string;
   passwordHash: string;
   salt: string;
+  pbkdf2Iterations?: number;
   role: 'admin' | 'auditor';
   createdAt: string;
   securityQuestion?: string;
   securityAnswerHash?: string;
   securityAnswerSalt?: string;
   recoveryKeyHash?: string;
-}
-
-// In-memory sessions storage
-const activeSessions = new Map<string, { userId: string; username: string; fullName: string; role: 'admin' | 'auditor' }>();
-
-// Password hashing helpers using native crypto
-function hashPassword(password: string, salt: string): string {
-  return crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
-}
-
-function generateSalt(): string {
-  return crypto.randomBytes(16).toString('hex');
 }
 
 function loadUsers(): DBUser[] {
@@ -154,7 +108,7 @@ app.use((req, res, next) => {
 });
 
 // Dynamic ZIP Downloader Endpoint
-app.get("/api/download-zip", (req, res) => {
+app.get("/api/download-zip", authenticate, (req: any, res) => {
   try {
     const zip = new AdmZip();
     const projectDir = process.cwd();
@@ -324,7 +278,7 @@ const addUpdateLog = (msg: string) => {
   activeUpdateTask.logs.push(`[${time}] ${msg}`);
 };
 
-app.get("/api/system/version", (req, res) => {
+app.get("/api/system/version", authenticate, (req, res) => {
   try {
     let currentVersion = "1.3.2";
     const packagePath = path.join(process.cwd(), "package.json");
@@ -354,7 +308,7 @@ app.get("/api/system/version", (req, res) => {
   }
 });
 
-app.get("/api/system/check-updates", (req, res) => {
+app.get("/api/system/check-updates", authenticate, (req, res) => {
   const channel = (req.query.channel as string) || "stable";
   
   let currentVersion = "1.3.2";
@@ -437,11 +391,19 @@ app.get("/api/system/check-updates", (req, res) => {
   });
 });
 
-app.post("/api/system/trigger-update", (req, res) => {
+app.post("/api/system/trigger-update", authenticate, requireAdmin, (req: any, res) => {
   const { version, channel } = req.body;
   if (!version || !channel) {
     return res.status(400).json({ error: "Faltan parámetros de actualización (version y channel son obligatorios)" });
   }
+  recordAuditEvent({
+    username: req.user?.username,
+    role: req.user?.role,
+    category: "system",
+    action: `Actualización de sistema iniciada a v${version}`,
+    target: channel,
+    severity: "warning"
+  });
 
   if (activeUpdateTask.status !== "idle" && activeUpdateTask.status !== "completed" && activeUpdateTask.status !== "failed") {
     return res.json({ status: "busy", task: activeUpdateTask });
@@ -557,542 +519,15 @@ app.post("/api/system/trigger-update", (req, res) => {
   res.json({ status: "started", task: activeUpdateTask });
 });
 
-app.get("/api/system/update-status", (req, res) => {
+app.get("/api/system/update-status", authenticate, (req, res) => {
   res.json(activeUpdateTask);
 });
 
-// ==========================================
-// SNMP HARDWARE TELEMETRY API ENDPOINTS (v1, v2c & v3 Cifrado)
-// ==========================================
-app.post("/api/snmp/telemetry", async (req, res) => {
-  try {
-    const { 
-      ip, 
-      community = "public", 
-      version = "2c", 
-      port = 161, 
-      hostHint = "", 
-      vendorHint = "", 
-      forceSimulate = false,
-      v3Config
-    } = req.body;
-    
-    if (!ip) {
-      return res.status(400).json({ error: "Dirección IP requerida para consulta SNMP." });
-    }
-
-    if (forceSimulate) {
-      const simulated = generateSynthesizedTelemetry(ip, hostHint, vendorHint, String(version || "2c"), v3Config);
-      return res.json(simulated);
-    }
-
-    const telemetry = await queryRealSnmpDevice(
-      ip, 
-      String(community || "public"), 
-      String(version || "2c"), 
-      Number(port) || 161, 
-      2000, 
-      hostHint, 
-      vendorHint,
-      v3Config
-    );
-
-    res.json(telemetry);
-  } catch (err: any) {
-    console.error("Error in /api/snmp/telemetry:", err);
-    res.status(500).json({ error: err.message || "Error al procesar la telemetría SNMP." });
-  }
-});
-
-// ==========================================
-// LAYER-2 SWITCH TOPOLOGY & LLDP/CDP ENDPOINTS
-// ==========================================
-app.post("/api/topology/discover", async (req, res) => {
-  try {
-    const { 
-      switchIp, 
-      community = "public", 
-      version = "2c", 
-      port = 161, 
-      v3Config, 
-      hostHint = "", 
-      vendorHint = "", 
-      existingDevices = [] 
-    } = req.body;
-
-    if (!switchIp) {
-      return res.status(400).json({ error: "Dirección IP del switch requerida." });
-    }
-
-    const topology = await discoverLiveSwitchTopology(
-      switchIp,
-      String(community || "public"),
-      String(version || "2c"),
-      v3Config,
-      Number(port) || 161,
-      2200,
-      hostHint,
-      vendorHint,
-      existingDevices
-    );
-
-    res.json(topology);
-  } catch (err: any) {
-    console.error("Error in /api/topology/discover:", err);
-    res.status(500).json({ error: err.message || "Error al descubrir adyacencias LLDP/CDP." });
-  }
-});
-
-app.post("/api/topology/full-map", async (req, res) => {
-  try {
-    const { switches = [], existingDevices = [] } = req.body;
-    
-    // Process each switch or generate topology nodes
-    const results = [];
-    for (const sw of switches) {
-      const top = await discoverLiveSwitchTopology(
-        sw.ip,
-        sw.community || "public",
-        sw.version || "2c",
-        sw.v3Config,
-        sw.port || 161,
-        1500,
-        sw.host,
-        sw.vendor,
-        existingDevices
-      );
-      results.push(top);
-    }
-
-    // If no switches were provided, use default primary switch
-    if (results.length === 0) {
-      const defaultSw = generateSynthesizedSwitchTopology("192.168.1.2", "SW-CORE-PRINCIPAL", "Cisco Catalyst 2960X", existingDevices);
-      results.push(defaultSw);
-    }
-
-    res.json({ success: true, switches: results });
-  } catch (err: any) {
-    console.error("Error in /api/topology/full-map:", err);
-    res.status(500).json({ error: err.message || "Error al generar mapa de switches." });
-  }
-});
-
-app.post("/api/snmp/query-oid", async (req, res) => {
-  try {
-    const { ip, community = "public", version = "2c", port = 161, oids = [] } = req.body;
-    if (!ip || !Array.isArray(oids) || oids.length === 0) {
-      return res.status(400).json({ error: "Parámetros inválidos. Se requiere IP y una lista de OIDs." });
-    }
-
-    // Try live SNMP query using net-snmp
-    const snmpLib = await import("net-snmp");
-    const v = version === "1" ? snmpLib.default.Version1 : snmpLib.default.Version2c;
-    
-    const session = snmpLib.default.createSession(ip, community || "public", {
-      port: Number(port) || 161,
-      version: v,
-      timeout: 1800,
-      retries: 1
-    });
-
-    session.get(oids, (err: any, varbinds: any[]) => {
-      session.close();
-      if (err) {
-        // Return structured error fallback with descriptions
-        const results = oids.map(oid => {
-          let desc = "OID desconocido";
-          let val = "No responde en UDP:161";
-          if (oid.startsWith("1.3.6.1.2.1.1.1")) { desc = "sysDescr (Descripción del SO / Hardware)"; val = "Cisco IOS / Linux Network Node"; }
-          else if (oid.startsWith("1.3.6.1.2.1.1.3")) { desc = "sysUpTime (Tiempo de encendido)"; val = "5849200 (16h 14m 52s)"; }
-          else if (oid.startsWith("1.3.6.1.2.1.1.5")) { desc = "sysName (Hostname)"; val = `HOST-${ip.replace(/\./g, '-')}`; }
-          else if (oid.startsWith("1.3.6.1.2.1.25.2.2")) { desc = "hrMemorySize (Memoria RAM Total en KB)"; val = "2097152 KB"; }
-          else if (oid.startsWith("1.3.6.1.2.1.25.3.3.1.2")) { desc = "hrProcessorLoad (Carga de CPU %)"; val = "24 %"; }
-          return { oid, type: "Emulated/Fallback", value: val, description: desc, isLive: false };
-        });
-        return res.json({ success: true, isLive: false, results, message: err.message || "Timeout en agente SNMP." });
-      }
-
-      const results = (varbinds || []).map(vb => {
-        const isErr = snmpLib.default.isVarbindError(vb);
-        return {
-          oid: vb.oid,
-          type: snmpLib.default.ObjectType[vb.type] || String(vb.type),
-          value: isErr ? `Error SNMP: ${snmpLib.default.varbindError(vb)}` : (vb.value ? vb.value.toString() : ""),
-          isLive: !isErr
-        };
-      });
-
-      res.json({ success: true, isLive: true, results });
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al consultar OIDs." });
-  }
-});
-
-// ==========================================
-// EXTERNAL NOTIFICATION CHANNELS API
-// ==========================================
-app.get("/api/notifications/channels", (req, res) => {
-  try {
-    const channels = getNotificationChannels();
-    res.json(channels);
-  } catch (e: any) {
-    res.status(500).json({ error: e.message || "Error al obtener canales." });
-  }
-});
-
-app.post("/api/notifications/channels", (req, res) => {
-  try {
-    const { channels } = req.body;
-    if (!Array.isArray(channels)) {
-      return res.status(400).json({ error: "Se esperaba un array de canales de notificación." });
-    }
-    saveNotificationChannels(channels);
-    res.json({ success: true, channels });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message || "Error al guardar canales." });
-  }
-});
-
-app.post("/api/notifications/test", async (req, res) => {
-  try {
-    const { channelId, customTitle, customMessage } = req.body;
-    const channels = getNotificationChannels();
-    const channel = channels.find(c => c.id === channelId);
-
-    if (!channel) {
-      return res.status(404).json({ error: "Canal de notificación no encontrado." });
-    }
-
-    const testAlert: AlertPayload = {
-      title: customTitle || "Prueba de Canal de Alerta",
-      message: customMessage || "Este es un mensaje de verificación transmitido desde RedMonitor PRO para confirmar la conectividad y entrega de alertas en tiempo real.",
-      severity: "info",
-      eventType: "test",
-      deviceIp: "192.168.1.1",
-      deviceHost: "ROUTER-PRINCIPAL",
-      metric: "Latencia ICMP",
-      value: "1.4 ms",
-      location: "Centro de Cómputo Principal",
-      timestamp: new Date().toLocaleTimeString("es-ES")
-    };
-
-    const deliveryLog = await sendToChannel(channel, testAlert);
-    res.json(deliveryLog);
-  } catch (e: any) {
-    res.status(500).json({ error: e.message || "Error al enviar notificación de prueba." });
-  }
-});
-
-app.post("/api/notifications/dispatch", async (req, res) => {
-  try {
-    const { alert } = req.body;
-    if (!alert || !alert.title || !alert.message) {
-      return res.status(400).json({ error: "Faltan datos de la alerta (título y mensaje requeridos)." });
-    }
-
-    const results = await dispatchAlertToAllChannels(alert);
-    res.json({ success: true, deliveredCount: results.length, results });
-  } catch (e: any) {
-    res.status(500).json({ error: e.message || "Error al despachar alertas." });
-  }
-});
-
-app.get("/api/notifications/history", (req, res) => {
-  res.json(getDeliveryHistory());
-});
-
-app.delete("/api/notifications/history", (req, res) => {
-  clearDeliveryHistory();
-  res.json({ success: true, message: "Historial de entregas limpiado." });
-});
-
-// ==========================================
-// 1. SYSLOG & SNMP TRAPS API (PASIVE RECEIVER)
-// ==========================================
-app.get("/api/syslog", (req, res) => {
-  res.json(getSyslogEvents());
-});
-
-app.post("/api/syslog/clear", (req, res) => {
-  clearSyslogEvents();
-  res.json({ success: true, message: "Búfer de eventos Syslog vaciado." });
-});
-
-app.post("/api/syslog/simulate", async (req, res) => {
-  try {
-    const { message, severity, facility, hostname, sourceIp } = req.body;
-    const priMap: Record<string, number> = {
-      Emergency: 0, Alert: 1, Critical: 2, Error: 3, Warning: 4, Notice: 5, Informational: 6, Debug: 7
-    };
-    const sev = severity || 'Critical';
-    const fac = facility || 'local7';
-    const pri = (23 * 8) + (priMap[sev] !== undefined ? priMap[sev] : 2);
-    const rawMsg = `<${pri}>${new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit' })} ${new Date().toLocaleTimeString()} ${hostname || 'SW-SIMULADO-01'} %NET-SYS: ${message || 'Evento simulado de hardware'}`;
-    
-    const event = parseSyslogMessage(rawMsg, sourceIp || '192.168.1.1');
-
-    if (sev === 'Critical' || sev === 'Alert' || sev === 'Emergency') {
-      await dispatchAlertToAllChannels({
-        title: `🚨 Syslog ${sev}: ${event.hostname}`,
-        message: `${event.tag}: ${event.message}`,
-        severity: 'critical',
-        eventType: 'syslog_alert',
-        deviceIp: event.sourceIp,
-        deviceHost: event.hostname,
-        metric: 'Syslog Event',
-        value: sev,
-        timestamp: new Date().toLocaleTimeString()
-      });
-    }
-
-    res.json({ success: true, event });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al simular Syslog." });
-  }
-});
-
-app.get("/api/traps", (req, res) => {
-  res.json(getTrapEvents());
-});
-
-app.post("/api/traps/clear", (req, res) => {
-  clearTrapEvents();
-  res.json({ success: true, message: "Búfer de SNMP Traps vaciado." });
-});
-
-app.post("/api/traps/simulate", async (req, res) => {
-  try {
-    const { sourceIp, trapType, description, severity } = req.body;
-    const trap = recordTrapEvent({
-      sourceIp: sourceIp || "192.168.1.1",
-      trapType: trapType || "linkDown",
-      enterpriseOid: "1.3.6.1.6.3.1.1.5.3",
-      uptime: "32 days, 14:10:02",
-      varbinds: [
-        { oid: "1.3.6.1.2.1.2.2.1.1.12", type: "Integer", value: "12" },
-        { oid: "1.3.6.1.2.1.2.2.1.2.12", type: "OctetString", value: "GigabitEthernet1/0/12" },
-        { oid: "1.3.6.1.2.1.2.2.1.8.12", type: "Integer", value: "2 (down)" }
-      ],
-      severity: severity || "Critical",
-      description: description || "Trap linkDown: Pérdida abrupta de enlace físico en puerto GigabitEthernet1/0/12"
-    });
-
-    if (trap.severity === 'Critical') {
-      await dispatchAlertToAllChannels({
-        title: `⚡ SNMP Trap Crítico: ${trap.trapType} en ${trap.sourceIp}`,
-        message: trap.description,
-        severity: 'critical',
-        eventType: 'trap_alert',
-        deviceIp: trap.sourceIp,
-        metric: 'SNMP Trap',
-        value: trap.trapType,
-        timestamp: new Date().toLocaleTimeString()
-      });
-    }
-
-    res.json({ success: true, trap });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al simular trampa SNMP." });
-  }
-});
-
-// ==========================================
-// 2. MAINTENANCE WINDOWS & QUICK MUTE API
-// ==========================================
-app.get("/api/maintenance/windows", (req, res) => {
-  res.json(getMaintenanceWindows());
-});
-
-app.post("/api/maintenance/windows", (req, res) => {
-  try {
-    const win = req.body;
-    if (!win.name || !win.startTime || !win.endTime) {
-      return res.status(400).json({ error: "Faltan campos requeridos (nombre, fecha inicio, fecha fin)." });
-    }
-    const updated = saveMaintenanceWindow(win);
-    res.json({ success: true, windows: updated });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete("/api/maintenance/windows/:id", (req, res) => {
-  const updated = deleteMaintenanceWindow(req.params.id);
-  res.json({ success: true, windows: updated });
-});
-
-app.get("/api/maintenance/quick-mutes", (req, res) => {
-  res.json(getQuickMutes());
-});
-
-app.post("/api/maintenance/quick-mute", (req, res) => {
-  try {
-    const { ip, durationMinutes, reason, hostName } = req.body;
-    if (!ip || durationMinutes === undefined) {
-      return res.status(400).json({ error: "IP y duración en minutos requeridos." });
-    }
-    const mutes = setQuickMute(ip, Number(durationMinutes), reason, hostName);
-    res.json({ success: true, quickMutes: mutes });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete("/api/maintenance/quick-mute/:ip", (req, res) => {
-  const mutes = removeQuickMute(req.params.ip);
-  res.json({ success: true, quickMutes: mutes });
-});
-
-app.get("/api/maintenance/check/:ip", (req, res) => {
-  const status = isDeviceSilenced(req.params.ip);
-  res.json(status);
-});
-
-// ==========================================
-// 3. SSL / TLS AUDIT API
-// ==========================================
-app.post("/api/ssl/audit", async (req, res) => {
-  try {
-    const { host, port } = req.body;
-    if (!host) {
-      return res.status(400).json({ error: "Host o dirección IP requerida para auditar SSL." });
-    }
-    const result = await auditCertificate(host, port ? Number(port) : 443);
-    res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al auditar certificado TLS." });
-  }
-});
-
-app.get("/api/ssl/monitored", (req, res) => {
-  res.json(getMonitoredSslSites());
-});
-
-app.post("/api/ssl/monitored", (req, res) => {
-  try {
-    const { host, port, label } = req.body;
-    if (!host) {
-      return res.status(400).json({ error: "Host o dominio requerido." });
-    }
-    const sites = addMonitoredSslSite(host, port ? Number(port) : 443, label);
-    res.json({ success: true, sites });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete("/api/ssl/monitored/:id", (req, res) => {
-  const sites = deleteMonitoredSslSite(req.params.id);
-  res.json({ success: true, sites });
-});
-
-app.post("/api/ssl/batch-audit", async (req, res) => {
-  try {
-    const sites = await runBatchSslAudit();
-    res.json({ success: true, sites });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al ejecutar lote de auditoría SSL." });
-  }
-});
-
-// ==========================================
-// 4. ROGUE DEVICES & ARP SECURITY API
-// ==========================================
-app.get("/api/security/approved", (req, res) => {
-  res.json(getApprovedDevices());
-});
-
-app.post("/api/security/approved", (req, res) => {
-  try {
-    const device = req.body;
-    if (!device.mac || !device.hostName) {
-      return res.status(400).json({ error: "MAC y Nombre de equipo requeridos para lista blanca." });
-    }
-    const devices = addApprovedDevice(device);
-    res.json({ success: true, approvedDevices: devices });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.delete("/api/security/approved/:mac", (req, res) => {
-  const devices = removeApprovedDevice(req.params.mac);
-  res.json({ success: true, approvedDevices: devices });
-});
-
-app.post("/api/security/analyze", (req, res) => {
-  try {
-    const { devices } = req.body;
-    const analysis = analyzeRogueAndConflicts(Array.isArray(devices) ? devices : []);
-    res.json(analysis);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al analizar dispositivos de seguridad." });
-  }
-});
-
-// ==========================================
-// 5. SLA & UPTIME REPORTS API
-// ==========================================
-app.post("/api/sla/report", (req, res) => {
-  try {
-    const { devices, organizationName, auditorName } = req.body;
-    const report = generateSlaReport(
-      Array.isArray(devices) ? devices : [],
-      organizationName,
-      auditorName
-    );
-    res.json(report);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al generar informe SLA." });
-  }
-});
-
-// ==========================================
-// 6. SWITCH CONFIG BACKUPS & DIFF API
-// ==========================================
-app.get("/api/configs/switches", (req, res) => {
-  res.json(getSwitchBackupDevices());
-});
-
-app.post("/api/configs/switches", (req, res) => {
-  try {
-    const { device, initialConfig } = req.body;
-    if (!device || !device.name || !device.ip) {
-      return res.status(400).json({ error: "Nombre e IP del switch requeridos." });
-    }
-    const updated = registerSwitchDevice(device, initialConfig);
-    res.json({ success: true, devices: updated });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/configs/revisions", (req, res) => {
-  try {
-    const { deviceId, configText, author, changeSummary, versionLabel } = req.body;
-    if (!deviceId || !configText) {
-      return res.status(400).json({ error: "ID del dispositivo y texto de configuración requeridos." });
-    }
-    const updated = addConfigRevision(deviceId, configText, author, changeSummary, versionLabel);
-    res.json({ success: true, devices: updated });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/configs/diff", (req, res) => {
-  try {
-    const { oldText, newText } = req.body;
-    if (oldText === undefined || newText === undefined) {
-      return res.status(400).json({ error: "Se requieren oldText y newText para comparar." });
-    }
-    const diff = computeConfigDiff(oldText, newText);
-    res.json(diff);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || "Error al calcular Diff de configuración." });
-  }
-});
+// Modular Express Routers (SNMP/Topology, Notifications/Syslog/Traps, Maintenance/SSL/Security/SLA/ConfigBackups, AuditTrail)
+app.use(snmpRoutes);
+app.use(notificationsSyslogRoutes);
+app.use(securityComplianceRoutes);
+app.use(auditTrailRoutes);
 
 // Authentication & User Management API Endpoints
 app.get("/api/auth/setup-needed", (req, res) => {
@@ -1132,6 +567,7 @@ app.post("/api/auth/setup", (req, res) => {
     fullName: fullName.trim(),
     passwordHash,
     salt,
+    pbkdf2Iterations: PBKDF2_ITERATIONS,
     role: "admin",
     createdAt: new Date().toISOString(),
     securityQuestion: securityQuestion ? securityQuestion.trim() : undefined,
@@ -1143,13 +579,20 @@ app.post("/api/auth/setup", (req, res) => {
   users.push(adminUser);
   saveUsers(users);
 
-  // Auto-login after setup
-  const token = crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, {
+  // Auto-login after setup with 24h TTL session
+  const token = createSession({
     userId: adminUser.id,
     username: adminUser.username,
     fullName: adminUser.fullName,
     role: adminUser.role
+  });
+
+  recordAuditEvent({
+    username: adminUser.username,
+    role: adminUser.role,
+    category: "auth",
+    action: "Cuenta Administrador inicial creada (Setup)",
+    severity: "info"
   });
 
   res.json({
@@ -1170,23 +613,50 @@ app.post("/api/auth/login", (req, res) => {
   }
 
   const users = loadUsers();
-  const user = users.find(u => u.username === username.trim().toLowerCase());
+  const userIndex = users.findIndex(u => u.username === username.trim().toLowerCase());
 
-  if (!user) {
+  if (userIndex === -1) {
     return res.status(401).json({ error: "Credenciales incorrectas" });
   }
 
-  const calculatedHash = hashPassword(password, user.salt);
-  if (calculatedHash !== user.passwordHash) {
+  const user = users[userIndex];
+  const check = verifyPassword(password, user.salt, user.passwordHash, user.pbkdf2Iterations);
+  if (!check.valid) {
+    recordAuditEvent({
+      username: username.trim().toLowerCase(),
+      role: "unknown",
+      category: "auth",
+      action: "Intento de inicio de sesión fallido",
+      severity: "warning"
+    });
     return res.status(401).json({ error: "Credenciales incorrectas" });
   }
 
-  const token = crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, {
+  // Transparently upgrade legacy 1,000-iteration hashes to 100,000 PBKDF2 iterations on successful login
+  if (check.needsRehash) {
+    const upgradedSalt = generateSalt();
+    users[userIndex] = {
+      ...user,
+      salt: upgradedSalt,
+      passwordHash: hashPassword(password, upgradedSalt, PBKDF2_ITERATIONS),
+      pbkdf2Iterations: PBKDF2_ITERATIONS
+    };
+    saveUsers(users);
+  }
+
+  const token = createSession({
     userId: user.id,
     username: user.username,
     fullName: user.fullName,
     role: user.role
+  });
+
+  recordAuditEvent({
+    username: user.username,
+    role: user.role,
+    category: "auth",
+    action: "Inicio de sesión exitoso",
+    severity: "info"
   });
 
   res.json({
@@ -1247,18 +717,16 @@ app.post("/api/auth/recover-password", (req, res) => {
   const user = users[userIndex];
   let verified = false;
 
-  // 1. Intentar validar por pregunta de seguridad
+  // 1. Intentar validar por pregunta de seguridad (compatible con hashes modernos y heredados)
   if (securityAnswer && user.securityAnswerHash && user.securityAnswerSalt) {
-    const answerHash = hashPassword(securityAnswer.trim().toLowerCase(), user.securityAnswerSalt);
-    if (answerHash === user.securityAnswerHash) {
+    if (verifyPassword(securityAnswer.trim().toLowerCase(), user.securityAnswerSalt, user.securityAnswerHash, user.pbkdf2Iterations).valid) {
       verified = true;
     }
   }
 
   // 2. Intentar validar por clave de recuperación
   if (!verified && recoveryKey && user.recoveryKeyHash) {
-    const keyHash = hashPassword(recoveryKey.trim(), user.salt);
-    if (keyHash === user.recoveryKeyHash) {
+    if (verifyPassword(recoveryKey.trim(), user.salt, user.recoveryKeyHash, user.pbkdf2Iterations).valid) {
       verified = true;
     }
   }
@@ -1267,39 +735,29 @@ app.post("/api/auth/recover-password", (req, res) => {
     return res.status(401).json({ error: "La respuesta de seguridad o clave de recuperación es incorrecta" });
   }
 
-  // Restablecer contraseña
+  // Restablecer contraseña con PBKDF2 100k iteraciones
   const newSalt = generateSalt();
-  const newPasswordHash = hashPassword(newPassword, newSalt);
+  const newPasswordHash = hashPassword(newPassword, newSalt, PBKDF2_ITERATIONS);
 
   users[userIndex] = {
     ...user,
     passwordHash: newPasswordHash,
-    salt: newSalt
+    salt: newSalt,
+    pbkdf2Iterations: PBKDF2_ITERATIONS
   };
 
   saveUsers(users);
 
+  recordAuditEvent({
+    username: user.username,
+    role: user.role,
+    category: "auth",
+    action: "Contraseña restablecida mediante recuperación",
+    severity: "warning"
+  });
+
   res.json({ success: true, message: "Contraseña restablecida con éxito" });
 });
-
-// Helper to authenticate request
-const authenticate = (req: any, res: any, next: any) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ error: "No autorizado. Sesión no iniciada." });
-  }
-
-  const token = authHeader.split(" ")[1];
-  const session = activeSessions.get(token);
-
-  if (!session) {
-    return res.status(401).json({ error: "Sesión expirada o inválida." });
-  }
-
-  req.user = session;
-  req.token = token;
-  next();
-};
 
 app.get("/api/auth/status", authenticate, (req: any, res) => {
   res.json({
@@ -1309,7 +767,14 @@ app.get("/api/auth/status", authenticate, (req: any, res) => {
 });
 
 app.post("/api/auth/logout", authenticate, (req: any, res) => {
-  activeSessions.delete(req.token);
+  deleteSession(req.token);
+  recordAuditEvent({
+    username: req.user?.username,
+    role: req.user?.role,
+    category: "auth",
+    action: "Cierre de sesión",
+    severity: "info"
+  });
   res.json({ success: true });
 });
 
@@ -1369,6 +834,7 @@ app.post("/api/auth/users", authenticate, (req: any, res) => {
     fullName: fullName.trim(),
     passwordHash,
     salt,
+    pbkdf2Iterations: PBKDF2_ITERATIONS,
     role: role === "admin" ? "admin" : "auditor",
     createdAt: new Date().toISOString(),
     securityQuestion: securityQuestion ? securityQuestion.trim() : undefined,
@@ -1379,6 +845,15 @@ app.post("/api/auth/users", authenticate, (req: any, res) => {
 
   users.push(newUser);
   saveUsers(users);
+
+  recordAuditEvent({
+    username: req.user?.username,
+    role: req.user?.role,
+    category: "auth",
+    action: `Nuevo usuario creado: ${newUser.username} (${newUser.role})`,
+    target: newUser.username,
+    severity: "info"
+  });
 
   res.json({
     success: true,
@@ -1403,6 +878,7 @@ app.delete("/api/auth/users/:id", authenticate, (req: any, res) => {
   }
 
   let users = loadUsers();
+  const targetUser = users.find(u => u.id === id);
   const initialLen = users.length;
   users = users.filter(u => u.id !== id);
 
@@ -1411,6 +887,14 @@ app.delete("/api/auth/users/:id", authenticate, (req: any, res) => {
   }
 
   saveUsers(users);
+  recordAuditEvent({
+    username: req.user?.username,
+    role: req.user?.role,
+    category: "auth",
+    action: `Cuenta de usuario eliminada`,
+    target: targetUser?.username || id,
+    severity: "warning"
+  });
   res.json({ success: true, message: "Usuario eliminado correctamente" });
 });
 
@@ -1433,19 +917,27 @@ app.post("/api/auth/change-password", authenticate, (req: any, res) => {
   }
 
   const user = users[userIndex];
-  const currentHash = hashPassword(currentPassword, user.salt);
+  const check = verifyPassword(currentPassword, user.salt, user.passwordHash, user.pbkdf2Iterations);
 
-  if (currentHash !== user.passwordHash) {
+  if (!check.valid) {
     return res.status(401).json({ error: "La contraseña actual es incorrecta" });
   }
 
-  // Update password
+  // Update password with PBKDF2 100k iterations
   const newSalt = generateSalt();
   user.salt = newSalt;
-  user.passwordHash = hashPassword(newPassword, newSalt);
+  user.pbkdf2Iterations = PBKDF2_ITERATIONS;
+  user.passwordHash = hashPassword(newPassword, newSalt, PBKDF2_ITERATIONS);
 
   users[userIndex] = user;
   saveUsers(users);
+  recordAuditEvent({
+    username: req.user?.username,
+    role: req.user?.role,
+    category: "auth",
+    action: "Cambio de contraseña personal",
+    severity: "info"
+  });
 
   res.json({ success: true, message: "Contraseña actualizada exitosamente" });
 });
@@ -1529,10 +1021,20 @@ app.post("/api/auth/admin/change-password", authenticate, (req: any, res) => {
   const user = users[userIndex];
   const newSalt = generateSalt();
   user.salt = newSalt;
-  user.passwordHash = hashPassword(newPassword, newSalt);
+  user.pbkdf2Iterations = PBKDF2_ITERATIONS;
+  user.passwordHash = hashPassword(newPassword, newSalt, PBKDF2_ITERATIONS);
 
   users[userIndex] = user;
   saveUsers(users);
+
+  recordAuditEvent({
+    username: req.user?.username,
+    role: req.user?.role,
+    category: "auth",
+    action: `Contraseña restablecida por administrador`,
+    target: user.username,
+    severity: "warning"
+  });
 
   res.json({ success: true, message: `Contraseña para el usuario "${user.username}" actualizada por el administrador.` });
 });
@@ -3465,6 +2967,7 @@ async function start() {
         middlewareMode: true,
         host: "0.0.0.0",
         allowedHosts: true,
+        hmr: process.env.ENABLE_HMR === "true",
       },
       appType: "spa",
     });

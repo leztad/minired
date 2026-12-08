@@ -5,6 +5,7 @@ import {
   ExternalLink, Download, Search, Info, Sliders, Zap, Lock, Eye
 } from 'lucide-react';
 import { Device } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface LldpCdpNeighbor {
   localPortIndex: number;
@@ -151,7 +152,7 @@ export default function SwitchTopologyMap({
         };
       }
 
-      const res = await fetch('/api/topology/discover', {
+      const res = await apiFetch('/api/topology/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -482,13 +483,13 @@ export default function SwitchTopologyMap({
             </div>
 
             <div className="flex items-center gap-2">
-              <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold ${
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
                 topologyData.isLiveDiscovery 
-                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' 
-                  : 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30'
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' 
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
               }`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${topologyData.isLiveDiscovery ? 'bg-emerald-500 animate-ping' : 'bg-cyan-500'}`} />
-                {topologyData.isLiveDiscovery ? `EN VIVO (${topologyData.discoveryProtocol})` : 'TOPOLOGÍA ASISTIDA MODELADA'}
+                <span className={`w-1.5 h-1.5 rounded-full ${topologyData.isLiveDiscovery ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                {topologyData.isLiveDiscovery ? `DESCUBRIMIENTO REAL (${topologyData.discoveryProtocol})` : 'MODO SIMULADO / FALLBACK (SIN RESPUESTA SNMP)'}
               </span>
 
               {topologyData.snmpVersionUsed.includes('3') && (

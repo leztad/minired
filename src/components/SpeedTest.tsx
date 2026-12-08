@@ -3,6 +3,7 @@ import {
   Gauge, RefreshCw, HardDriveDownload, HardDriveUpload,
   Clock, Server, Globe, Sparkles, Play, ChevronRight, CheckCircle2, Copy
 } from 'lucide-react';
+import { asyncGetItem, asyncSetItem } from '../utils/storageUtils';
 
 interface SpeedTestRecord {
   id: string;
@@ -71,9 +72,21 @@ export default function SpeedTest({ onAddLog }: SpeedTestProps) {
   const requestRef = useRef<any>(null);
   const stageTimeoutRef = useRef<any>(null);
 
+  useEffect(() => {
+    let mounted = true;
+    asyncGetItem<SpeedTestRecord[]>('redmonitor_speedtests', []).then((stored) => {
+      if (mounted && Array.isArray(stored) && stored.length > 0) {
+        setRecentTests(stored);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   // Persistence callback
   useEffect(() => {
-    localStorage.setItem('redmonitor_speedtests', JSON.stringify(recentTests));
+    asyncSetItem('redmonitor_speedtests', recentTests);
   }, [recentTests]);
 
   // Handle speed test lifecycle

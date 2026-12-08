@@ -1,4 +1,4 @@
-import { jsPDF } from 'jspdf';
+import { loadJsPDF } from './pdfLoader';
 import { DetailedNetworkReport, Device } from '../types';
 import { generateDetailedNetworkReport } from './reportGenerator';
 
@@ -36,7 +36,8 @@ export const generateFormalPdfReport = async (options: ExportPdfOptions): Promis
     throw new Error("No hay datos de reporte disponibles para exportar");
   }
 
-  const doc = new jsPDF({
+  const JsPDF = await loadJsPDF();
+  const doc = new JsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4'

@@ -4,6 +4,7 @@ import {
   RefreshCw, TrendingUp, Clock, ShieldCheck, Activity, Award
 } from 'lucide-react';
 import { Device } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface ServiceSlaItem {
   id: string;
@@ -51,7 +52,7 @@ export default function SlaUptimeReport({ devices }: SlaReportProps) {
   const fetchReport = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/sla/report', {
+      const res = await apiFetch('/api/sla/report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -4,6 +4,8 @@ import {
   Trash2, RefreshCw, Radio, Search, Laptop, Server, Smartphone, HelpCircle
 } from 'lucide-react';
 import { Device } from '../types';
+import { useConfirmDialog } from './ConfirmDialogModal';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface ApprovedDevice {
   mac: string;
@@ -42,6 +44,7 @@ interface RogueDetectorProps {
 }
 
 export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
+  const { confirmAction, dialogElement } = useConfirmDialog();
   const [activeTab, setActiveTab] = useState<'rogues' | 'conflicts' | 'whitelist'>('rogues');
   const [approvedDevices, setApprovedDevices] = useState<ApprovedDevice[]>([]);
   const [rogueFindings, setRogueFindings] = useState<RogueFinding[]>([]);
@@ -64,14 +67,14 @@ export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
     setIsLoading(true);
     try {
       // 1. Fetch approved list
-      const resApproved = await fetch('/api/security/approved');
+      const resApproved = await apiFetch('/api/security/approved');
       if (resApproved.ok) {
         const approvedData = await resApproved.json();
         setApprovedDevices(approvedData);
       }
 
       // 2. Post active devices for security analysis
-      const resAnalyze = await fetch('/api/security/analyze', {
+      const resAnalyze = await apiFetch('/api/security/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ devices })
@@ -108,7 +111,7 @@ export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
         notes: `Autorizado desde panel de detección Rogue (${rogue.vendor || 'Genérico'})`
       };
 
-      const res = await fetch('/api/security/approved', {
+      const res = await apiFetch('/api/security/approved', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -128,7 +131,7 @@ export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
     e.preventDefault();
     if (!newDevice.mac) return;
     try {
-      const res = await fetch('/api/security/approved', {
+      const res = await apiFetch('/api/security/approved', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -155,9 +158,16 @@ export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
   };
 
   const handleRemoveApproved = async (mac: string) => {
-    if (!confirm(`¿Eliminar la MAC ${mac} de la Lista Blanca de equipos autorizados?`)) return;
+    const confirmed = await confirmAction({
+      title: 'Quitar MAC Autorizada',
+      message: `¿Eliminar la MAC ${mac} de la Lista Blanca de equipos autorizados?`,
+      confirmText: 'Eliminar',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
     try {
-      const res = await fetch(`/api/security/approved/${encodeURIComponent(mac)}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/security/approved/${encodeURIComponent(mac)}`, { method: 'DELETE' });
       if (res.ok) {
         await runAnalysis();
       }
@@ -276,10 +286,10 @@ export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
                 <p className="text-xs text-slate-400">Todos los equipos activos en la red corresponden a direcciones MAC aprobadas.</p>
               </div>
             ) : (
-              rogueFindings.map((rogue) => (
+              rogueFindings.map((rogue, idx) => (
                 <div
-                  key={rogue.mac}
-                  id={`rogue-row-${rogue.mac.replace(/:/g, '-')}`}
+                  key={`${rogue.mac}-${rogue.ip}-${idx}`}
+                  id={`rogue-row-${rogue.mac.replace(/:/g, '-')}-${idx}`}
                   className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-800/30 transition"
                 >
                   <div className="space-y-1">
@@ -364,10 +374,10 @@ export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
           </div>
 
           <div className="divide-y divide-slate-800">
-            {approvedDevices.map((dev) => (
+            {approvedDevices.map((dev, idx) => (
               <div
-                key={dev.mac}
-                id={`whitelist-item-${dev.mac.replace(/:/g, '-')}`}
+                key={`${dev.mac}-${idx}`}
+                id={`whitelist-item-${dev.mac.replace(/:/g, '-')}-${idx}`}
                 className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-800/30 transition text-xs"
               >
                 <div className="space-y-1">
@@ -501,6 +511,7 @@ export default function RogueDeviceDetector({ devices }: RogueDetectorProps) {
           </div>
         </div>
       )}
+      {dialogElement}
     </div>
   );
 }

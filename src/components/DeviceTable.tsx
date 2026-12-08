@@ -3,14 +3,16 @@ import { Device } from '../types';
 import { Search, ChevronLeft, ChevronRight, Sliders, Monitor, AlertTriangle, CheckCircle2, XCircle, Globe, ExternalLink, MapPin } from 'lucide-react';
 import { resolveVendorByMac, resolveDeviceNameByMac, isGenericVendor } from '../utils/macUtils';
 import { isWebConfigurableDevice, openDeviceWebInterface } from '../utils/webInterfaceUtils';
+import { useDebounce } from '../hooks/useDebounce';
 
 interface DeviceTableProps {
   devices: Device[];
   onSelectDevice: (device: Device) => void;
 }
 
-export default function DeviceTable({ devices, onSelectDevice }: DeviceTableProps) {
+function DeviceTable({ devices, onSelectDevice }: DeviceTableProps) {
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 180);
   const [selectedFilter, setSelectedFilter] = useState<'Todos' | 'OK' | 'Advertencia' | 'Caído'>('Todos');
   const [hideUnused, setHideUnused] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
@@ -23,7 +25,7 @@ export default function DeviceTable({ devices, onSelectDevice }: DeviceTableProp
   }, [devices]);
 
   const filteredDevices = useMemo(() => {
-    const query = searchTerm.toLowerCase().trim();
+    const query = debouncedSearchTerm.toLowerCase().trim();
     const hasQuery = query.length > 0;
 
     return devices.filter(d => {
@@ -58,19 +60,19 @@ export default function DeviceTable({ devices, onSelectDevice }: DeviceTableProp
         loc.toLowerCase().includes(query)
       );
     });
-  }, [devices, searchTerm, selectedFilter, hideUnused]);
+  }, [devices, debouncedSearchTerm, selectedFilter, hideUnused]);
 
   // Pagination logic
   const totalPages = Math.max(1, Math.ceil(filteredDevices.length / itemsPerPage));
   const paginatedDevices = useMemo(() => {
     const startIndex = (currentPage - 1) * itemsPerPage;
     return filteredDevices.slice(startIndex, startIndex + itemsPerPage);
-  }, [filteredDevices, currentPage]);
+  }, [filteredDevices, currentPage, itemsPerPage]);
 
   // Maintain page safety when filters change
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedFilter, hideUnused]);
+  }, [debouncedSearchTerm, selectedFilter, hideUnused, itemsPerPage]);
 
   return (
     <div className="bg-slate-900/50 rounded-md border border-slate-800 shadow-xs overflow-hidden">
@@ -326,3 +328,5 @@ export default function DeviceTable({ devices, onSelectDevice }: DeviceTableProp
     </div>
   );
 }
+
+export default React.memo(DeviceTable);

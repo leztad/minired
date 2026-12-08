@@ -20,6 +20,8 @@ import {
   exportConsolidatedOfflineCSV 
 } from '../utils/offlineReportGenerator';
 import { generateFormalPdfReport } from '../utils/pdfReportExport';
+import { asyncGetItem, asyncSetItem } from '../utils/storageUtils';
+import { useConfirmDialog } from './ConfirmDialogModal';
 
 export type { LocationProfile };
 
@@ -97,9 +99,23 @@ export default function OfflineLocationsManager({
     ];
   });
 
+  const { confirmAction, dialogElement } = useConfirmDialog();
+
+  useEffect(() => {
+    let mounted = true;
+    asyncGetItem<LocationProfile[]>('netmonitor_saved_locations', []).then((stored) => {
+      if (mounted && Array.isArray(stored) && stored.length > 0) {
+        setProfiles(stored);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const saveToStorage = (newProfiles: LocationProfile[]) => {
     setProfiles(newProfiles);
-    localStorage.setItem('netmonitor_saved_locations', JSON.stringify(newProfiles));
+    asyncSetItem('netmonitor_saved_locations', newProfiles);
   };
 
   // State for search and active view
@@ -218,9 +234,16 @@ export default function OfflineLocationsManager({
     onAddLog(`📍 Ubicación corporativa agregada al catálogo offline: ${newProfile.name}`, 'success');
   };
 
-  const handleDeleteProfile = (id: string, name: string, e: React.MouseEvent) => {
+  const handleDeleteProfile = async (id: string, name: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm(`¿Está seguro de que desea eliminar el perfil de ubicación "${name}"? Esta acción no se puede deshacer.`)) {
+    const confirmed = await confirmAction({
+      title: 'Eliminar Ubicación Offline',
+      message: `¿Está seguro de que desea eliminar el perfil de ubicación "${name}"? Esta acción no se puede deshacer.`,
+      confirmText: 'Eliminar Perfil',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (confirmed) {
       const updated = profiles.filter(p => p.id !== id);
       saveToStorage(updated);
       
@@ -2788,6 +2811,7 @@ export default function OfflineLocationsManager({
           </div>
         </div>
       )}
+      {dialogElement}
     </div>
   );
 }

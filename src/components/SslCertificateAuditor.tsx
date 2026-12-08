@@ -3,6 +3,8 @@ import {
   Shield, Lock, AlertTriangle, CheckCircle2, Clock, RefreshCw, Plus,
   Trash2, ExternalLink, Globe, Key, ShieldAlert, Cpu
 } from 'lucide-react';
+import { useConfirmDialog } from './ConfirmDialogModal';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface SslAuditResult {
   host: string;
@@ -36,6 +38,7 @@ export interface MonitoredSslSite {
 }
 
 export default function SslCertificateAuditor() {
+  const { confirmAction, dialogElement } = useConfirmDialog();
   const [sites, setSites] = useState<MonitoredSslSite[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isAuditingBatch, setIsAuditingBatch] = useState(false);
@@ -55,7 +58,7 @@ export default function SslCertificateAuditor() {
   const fetchSites = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/ssl/monitored');
+      const res = await apiFetch('/api/ssl/monitored');
       if (res.ok) {
         setSites(await res.json());
       }
@@ -73,7 +76,7 @@ export default function SslCertificateAuditor() {
   const handleBatchAudit = async () => {
     setIsAuditingBatch(true);
     try {
-      const res = await fetch('/api/ssl/batch-audit', { method: 'POST' });
+      const res = await apiFetch('/api/ssl/batch-audit', { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         setSites(data.sites || []);
@@ -91,7 +94,7 @@ export default function SslCertificateAuditor() {
     setIsTestingSingle(true);
     setTestResult(null);
     try {
-      const res = await fetch('/api/ssl/audit', {
+      const res = await apiFetch('/api/ssl/audit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host: testHost.trim(), port: Number(testPort) || 443 })
@@ -110,7 +113,7 @@ export default function SslCertificateAuditor() {
     e.preventDefault();
     if (!newHost) return;
     try {
-      const res = await fetch('/api/ssl/monitored', {
+      const res = await apiFetch('/api/ssl/monitored', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host: newHost.trim(), port: Number(newPort) || 443, label: newLabel.trim() })
@@ -130,9 +133,16 @@ export default function SslCertificateAuditor() {
   };
 
   const handleDeleteSite = async (id: string) => {
-    if (!confirm('¿Eliminar este host del monitoreo de certificados SSL?')) return;
+    const confirmed = await confirmAction({
+      title: 'Eliminar Host SSL',
+      message: '¿Eliminar este host del monitoreo de certificados SSL?',
+      confirmText: 'Eliminar',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
     try {
-      const res = await fetch(`/api/ssl/monitored/${id}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/ssl/monitored/${id}`, { method: 'DELETE' });
       if (res.ok) {
         const data = await res.json();
         setSites(data.sites || []);
@@ -428,6 +438,7 @@ export default function SslCertificateAuditor() {
           </div>
         </div>
       )}
+      {dialogElement}
     </div>
   );
 }

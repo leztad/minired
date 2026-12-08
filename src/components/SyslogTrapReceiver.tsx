@@ -4,6 +4,8 @@ import {
   Download, Play, Pause, RefreshCw, Radio, Zap, Filter, CheckCircle2,
   Server, ArrowUpDown, ChevronRight, ChevronDown
 } from 'lucide-react';
+import { useConfirmDialog } from './ConfirmDialogModal';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface SyslogEvent {
   id: string;
@@ -36,6 +38,7 @@ export interface SyslogTrapReceiverProps {
 }
 
 export default function SyslogTrapReceiver({ onAddLog }: SyslogTrapReceiverProps = {}) {
+  const { confirmAction, dialogElement } = useConfirmDialog();
   const [activeTab, setActiveTab] = useState<'syslog' | 'traps'>('syslog');
   const [syslogEvents, setSyslogEvents] = useState<SyslogEvent[]>([]);
   const [trapEvents, setTrapEvents] = useState<SnmpTrapEvent[]>([]);
@@ -49,8 +52,8 @@ export default function SyslogTrapReceiver({ onAddLog }: SyslogTrapReceiverProps
   const fetchEvents = async () => {
     try {
       const [resSyslog, resTraps] = await Promise.all([
-        fetch('/api/syslog'),
-        fetch('/api/traps')
+        apiFetch('/api/syslog'),
+        apiFetch('/api/traps')
       ]);
       if (resSyslog.ok) {
         const data = await resSyslog.json();
@@ -73,14 +76,28 @@ export default function SyslogTrapReceiver({ onAddLog }: SyslogTrapReceiverProps
   }, [isLiveAutoRefresh]);
 
   const handleClearSyslog = async () => {
-    if (!confirm('¿Deseas vaciar todos los eventos Syslog registrados?')) return;
-    await fetch('/api/syslog/clear', { method: 'POST' });
+    const confirmed = await confirmAction({
+      title: 'Vaciar Eventos Syslog',
+      message: '¿Deseas vaciar todos los eventos Syslog registrados?',
+      confirmText: 'Vaciar Búfer',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+    await apiFetch('/api/syslog/clear', { method: 'POST' });
     setSyslogEvents([]);
   };
 
   const handleClearTraps = async () => {
-    if (!confirm('¿Deseas vaciar todas las trampas SNMP recibidas?')) return;
-    await fetch('/api/traps/clear', { method: 'POST' });
+    const confirmed = await confirmAction({
+      title: 'Vaciar Trampas SNMP',
+      message: '¿Deseas vaciar todas las trampas SNMP recibidas?',
+      confirmText: 'Vaciar Búfer',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+    await apiFetch('/api/traps/clear', { method: 'POST' });
     setTrapEvents([]);
   };
 
@@ -113,7 +130,7 @@ export default function SyslogTrapReceiver({ onAddLog }: SyslogTrapReceiverProps
     }
 
     try {
-      await fetch('/api/syslog/simulate', {
+      await apiFetch('/api/syslog/simulate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -129,7 +146,7 @@ export default function SyslogTrapReceiver({ onAddLog }: SyslogTrapReceiverProps
   const handleSimulateTrap = async () => {
     setIsSimulating(true);
     try {
-      await fetch('/api/traps/simulate', {
+      await apiFetch('/api/traps/simulate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -501,6 +518,7 @@ export default function SyslogTrapReceiver({ onAddLog }: SyslogTrapReceiverProps
           </div>
         </div>
       )}
+      {dialogElement}
     </div>
   );
 }

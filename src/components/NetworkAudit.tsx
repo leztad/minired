@@ -1,15 +1,21 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Device } from '../types';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { Device, FloorPlanData } from '../types';
 import { 
   ShieldCheck, ShieldAlert, Download, FileJson, FileSpreadsheet, Copy, 
   Search, Sliders, Server, Wifi, Activity, Terminal, CheckCircle2, AlertTriangle, Info, Network,
   ChevronDown, ChevronUp, Cpu, HelpCircle, Check, Trash2, Eye, EyeOff, KeyRound, User, Layers, Save, Play, RefreshCw, Sparkles,
-  Target, History, FileText, Database, ArrowRight, CheckCircle, CheckSquare, X, MapPin, Pencil
+  Target, History, FileText, Database, ArrowRight, CheckCircle, CheckSquare, X, MapPin, Pencil, GitCompare
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
 import { resolveVendorByMac } from '../utils/macUtils';
 import { asyncGetItem, asyncSetItem } from '../utils/storageUtils';
+import { loadJsPDF, drawReportHeader, drawReportFooter, REPORT_THEME } from '../utils/pdfLoader';
+import { appendFloorPlanPagesToPdf } from '../utils/floorPlanCanvasUtils';
+import { filterDevicesByChecklist } from '../utils/deviceCustomizationUtils';
+import { logAuditTrailEvent } from '../utils/apiAuthInterceptor';
+import { useDebounce } from '../hooks/useDebounce';
+import { useConfirmDialog } from './ConfirmDialogModal';
 import ArchitecturalFloorPlan from './ArchitecturalFloorPlan';
+import AuditDiffAndIpamPanel from './AuditDiffAndIpamPanel';
 
 interface NetworkAuditProps {
   devices: Device[];
@@ -19,7 +25,8 @@ interface NetworkAuditProps {
   onUpdateLocationName?: (newLocation: string) => void;
   onUpdateDeviceLocation?: (deviceId: string, newLocation: string) => void;
   onUpdateDeviceCredentials?: (deviceId: string, usuario: string, clave: string) => void;
-  initialSubTab?: 'audit' | 'floorplan';
+  onClearAllCredentials?: () => void;
+  initialSubTab?: 'audit' | 'floorplan' | 'diff' | 'ipam';
 }
 
 interface HistoricalAudit {
@@ -41,7 +48,7 @@ interface PortScanResult {
   risk: 'critical' | 'warning' | 'secure' | 'info';
 }
 
-export default function NetworkAudit({
+function NetworkAudit({
   devices,
   onAddLog,
   locationName,
@@ -49,17 +56,20 @@ export default function NetworkAudit({
   onUpdateLocationName,
   onUpdateDeviceLocation,
   onUpdateDeviceCredentials,
+  onClearAllCredentials,
   initialSubTab = 'audit'
 }: NetworkAuditProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'audit' | 'floorplan'>(initialSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<'audit' | 'floorplan' | 'diff' | 'ipam'>(initialSubTab);
 
   useEffect(() => {
     setActiveSubTab(initialSubTab);
   }, [initialSubTab]);
 
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 180);
   const [filterSegment, setFilterSegment] = useState('all');
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+  const { confirmAction, dialogElement } = useConfirmDialog();
 
   // --- DEVICE CREDENTIALS (USUARIO Y CLAVE) STATE ---
   const [showPasswords, setShowPasswords] = useState(false);
@@ -68,6 +78,36 @@ export default function NetworkAudit({
   const [editingUsuarioText, setEditingUsuarioText] = useState('');
   const [editingClaveText, setEditingClaveText] = useState('');
   const [revealEditingClave, setRevealEditingClave] = useState(false);
+  const [copiedCredKey, setCopiedCredKey] = useState<string | null>(null);
+
+  const handleQuickCopyCredential = async (device: Device, field: 'usuario' | 'clave', value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      const key = `${device.id}:${field}`;
+      setCopiedCredKey(key);
+      logAuditTrailEvent({
+        category: 'credentials',
+        action: `Copia rápida de ${field === 'clave' ? 'clave' : 'usuario'} al portapapeles`,
+        target: `${device.ip} (${device.host})`,
+        severity: field === 'clave' ? 'warning' : 'info'
+      });
+      onAddLog(
+        field === 'clave'
+          ? `🔐 Clave de ${device.ip} copiada (se limpiará automáticamente del portapapeles en 15s).`
+          : `👤 Usuario de ${device.ip} copiado al portapapeles.`,
+        'info'
+      );
+      setTimeout(() => {
+        setCopiedCredKey((curr) => (curr === key ? null : curr));
+        if (field === 'clave' && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText('').catch(() => {});
+        }
+      }, 15000);
+    } catch {
+      onAddLog('No se pudo acceder al portapapeles.', 'warning');
+    }
+  };
 
   const handleStartEditingCreds = (device: Device) => {
     setEditingCredsDeviceId(device.id);
@@ -85,6 +125,12 @@ export default function NetworkAudit({
       device.usuario = cleanUser || undefined;
       device.clave = cleanPass || undefined;
     }
+    logAuditTrailEvent({
+      category: 'credentials',
+      action: 'Credenciales de acceso actualizadas para dispositivo',
+      target: `${device.ip} (${device.host})`,
+      severity: 'info'
+    });
     setEditingCredsDeviceId(null);
     onAddLog(`🔑 Credenciales actualizadas para ${device.ip} (Usuario: ${cleanUser || 'Sin asignar'})`, 'success');
   };
@@ -135,7 +181,7 @@ export default function NetworkAudit({
   // --- AUTOMATED AUDIT ENGINE ---
   const [isContinuousAudit, setIsContinuousAudit] = useState(false);
   const [continuousCount, setContinuousCount] = useState(0);
-  const [isExporting, setIsExporting] = useState<'pdf' | 'excel' | null>(null);
+  const [isExporting, setIsExporting] = useState<'pdf' | 'pdf_unified' | 'excel' | null>(null);
 
   // --- CHECKLIST SELECTION STATE (ONLY CHECKED DEVICES ARE EXPORTED) ---
   const [uncheckedDeviceIds, setUncheckedDeviceIds] = useState<Set<string>>(() => {
@@ -148,12 +194,16 @@ export default function NetworkAudit({
   });
   const [showOnlySelected, setShowOnlySelected] = useState(false);
 
+  useEffect(() => {
+    asyncGetItem<string[]>('redmonitor_audit_unchecked_ids', []).then((stored) => {
+      if (Array.isArray(stored) && stored.length > 0) {
+        setUncheckedDeviceIds(new Set(stored));
+      }
+    });
+  }, []);
+
   const persistUnchecked = (next: Set<string>) => {
-    try {
-      localStorage.setItem('redmonitor_audit_unchecked_ids', JSON.stringify(Array.from(next)));
-    } catch {
-      // ignore storage errors
-    }
+    asyncSetItem('redmonitor_audit_unchecked_ids', Array.from(next));
   };
 
   const toggleDeviceChecked = (deviceId: string) => {
@@ -176,7 +226,7 @@ export default function NetworkAudit({
 
   // Checked devices that will be included in exported reports (PDF, Excel, etc.)
   const devicesToExport = useMemo(() => {
-    return activeDevices.filter(d => !uncheckedDeviceIds.has(d.id));
+    return filterDevicesByChecklist(activeDevices, uncheckedDeviceIds);
   }, [activeDevices, uncheckedDeviceIds]);
 
   // Compute distinct list of segments among active devices
@@ -194,7 +244,7 @@ export default function NetworkAudit({
 
   // Optimized Search, Segment, and Checklist Filters
   const filteredDevices = useMemo(() => {
-    const term = searchTerm.toLowerCase().trim();
+    const term = debouncedSearchTerm.toLowerCase().trim();
     return activeDevices.filter(d => {
       if (showOnlySelected && uncheckedDeviceIds.has(d.id)) return false;
       const matchSegment = filterSegment === 'all' || d.segmento === filterSegment;
@@ -209,7 +259,7 @@ export default function NetworkAudit({
         (d.usuario || '').toLowerCase().includes(term)
       );
     });
-  }, [activeDevices, searchTerm, filterSegment, showOnlySelected, uncheckedDeviceIds]);
+  }, [activeDevices, debouncedSearchTerm, filterSegment, showOnlySelected, uncheckedDeviceIds]);
 
   const allFilteredChecked = useMemo(() => {
     return filteredDevices.length > 0 && filteredDevices.every(d => !uncheckedDeviceIds.has(d.id));
@@ -254,7 +304,7 @@ export default function NetworkAudit({
 
   useEffect(() => {
     setAuditPage(1);
-  }, [searchTerm, filterSegment, auditPageSize, showOnlySelected]);
+  }, [debouncedSearchTerm, filterSegment, auditPageSize, showOnlySelected]);
 
   const computeAuditTotals = (list: Device[]) => {
     const count = list.length;
@@ -579,6 +629,11 @@ export default function NetworkAudit({
     onAddLog(`🛡️ Auditoría de puertos completada para ${device.ip}. Se encontraron ${results.length} servicios activos.`, 'info');
   };
 
+  const activeDevicesRef = useRef<Device[]>(activeDevices);
+  useEffect(() => {
+    activeDevicesRef.current = activeDevices;
+  }, [activeDevices]);
+
   // --- CONTINUOUS BACKGROUND AUDITING EFFECTS ---
   useEffect(() => {
     if (!isContinuousAudit) return;
@@ -587,17 +642,14 @@ export default function NetworkAudit({
     
     const interval = setInterval(() => {
       setContinuousCount(prev => prev + 1);
-      
-      // Simulate random background anomalies
+      const snapshot = activeDevicesRef.current;
       const rand = Math.random();
-      if (rand < 0.2) {
-        // Latency warning
-        const randomDevice = activeDevices[Math.floor(Math.random() * activeDevices.length)];
+      if (rand < 0.2 && snapshot.length > 0) {
+        const randomDevice = snapshot[Math.floor(Math.random() * snapshot.length)];
         if (randomDevice) {
           onAddLog(`⚡ [Alerta de Sonda] Pico de latencia detectado en ${randomDevice.ip} (${randomDevice.host}): ${Math.round(110 + Math.random() * 80)} ms.`, 'warning');
         }
       } else if (rand < 0.35) {
-        // Rogue virtual device joins
         onAddLog(`🔍 [Análisis de Deriva] Verificando tablas de vecinos ARP... Firmas de tramas de red 100% estables. No hay hosts sospechosos.`, 'info');
       }
     }, 15000);
@@ -606,7 +658,7 @@ export default function NetworkAudit({
       clearInterval(interval);
       onAddLog("📡 Monitoreo Continuo LAN suspendido.", "info");
     };
-  }, [isContinuousAudit, activeDevices]);
+  }, [isContinuousAudit]);
 
   // EXPORT 1: JSON REPORT
   const exportAsJSON = () => {
@@ -1122,69 +1174,40 @@ ${includeCredentialsInExport
     }
   };
 
-  const exportAsPDF = async () => {
+  const exportAsPDF = async (options: { includeFloorPlan?: boolean } = {}) => {
+    const { includeFloorPlan = false } = options;
     if (devicesToExport.length === 0) {
       onAddLog("⚠️ No hay dispositivos marcados en el checklist para exportar a PDF. Marque al menos un equipo en la tabla.", "warning");
       return;
     }
-    setIsExporting('pdf');
-    onAddLog(`📄 Compilando reporte PDF con ${devicesToExport.length} dispositivo(s) seleccionados del checklist...`, "info");
+    setIsExporting(includeFloorPlan ? 'pdf_unified' : 'pdf');
+    onAddLog(
+      includeFloorPlan
+        ? `📄 Compilando Informe PDF Unificado (${devicesToExport.length} equipos + Plano Arquitectónico)...`
+        : `📄 Compilando reporte PDF con ${devicesToExport.length} dispositivo(s) seleccionados del checklist...`,
+      "info"
+    );
     await new Promise(r => setTimeout(r, 40));
     try {
-      const doc = new jsPDF({
+      const JsPDF = await loadJsPDF();
+      const doc = new JsPDF({
         orientation: 'landscape',
         unit: 'mm',
         format: 'a4'
       });
 
-      const primaryColor = [11, 17, 32]; 
-      const accentColor = [6, 182, 212];  
-      const successColor = [16, 185, 129]; 
-      const warningColor = [245, 158, 11]; 
-      const textColorPrimary = [15, 23, 42]; 
-      const textColorSecondary = [71, 85, 105]; 
-      const lightBg = [248, 250, 252]; 
+      const primaryColor = REPORT_THEME.primaryColor;
+      const successColor = REPORT_THEME.successColor;
+      const warningColor = REPORT_THEME.warningColor;
+      const textColorSecondary = REPORT_THEME.textSecondary;
+      const lightBg = REPORT_THEME.lightBg;
       const pageW = 297;
 
-      const drawHeader = (pageNo: number) => {
-        doc.setFillColor(accentColor[0], accentColor[1], accentColor[2]);
-        doc.rect(0, 0, pageW, 4, 'F');
-
-        doc.setFont('Helvetica', 'bold');
-        doc.setFontSize(8);
-        doc.setTextColor(100, 116, 139); 
-        doc.text("SISTEMA DE MONITOREO DE RED - REDMONITOR", 10, 10);
-        doc.text("AUDITORÍA DE INFRAESTRUCTURA LAN", pageW - 10, 10, { align: 'right' });
-
-        doc.setDrawColor(203, 213, 225); 
-        doc.setLineWidth(0.3);
-        doc.line(10, 12, pageW - 10, 12);
-      };
-
-      const drawFooter = (pageNo: number) => {
-        doc.setDrawColor(226, 232, 240);
-        doc.setLineWidth(0.2);
-        doc.line(10, 198, pageW - 10, 198);
-
-        doc.setFont('Helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.setTextColor(100, 116, 139); 
-        doc.text("RedMonitor — Reporte de Auditoría LAN", 10, 202.5);
-        doc.text(`Generación: ${new Date().toLocaleString('es-ES')}`, 10, 206);
-
-        doc.setFont('Helvetica', 'bold');
-        doc.setFontSize(7.5);
-        doc.setTextColor(51, 65, 85); 
-        doc.text("Diseñado y programado por ASNEIDER ZAPATA", pageW / 2, 204, { align: 'center' });
-
-        doc.setFont('Helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.setTextColor(148, 163, 184); 
-        doc.text(`Página ${pageNo}`, pageW - 10, 204, { align: 'right' });
-      };
+      const drawHeader = () => drawReportHeader(doc, { pageWidth: pageW });
+      const drawFooter = (pageNo: number) => drawReportFooter(doc, pageNo, { pageWidth: pageW, pageHeight: 210 });
 
       let pageCount = 1;
-      drawHeader(pageCount);
+      drawHeader();
 
       doc.setFont('Helvetica', 'bold');
       doc.setFontSize(17);
@@ -1385,7 +1408,7 @@ ${includeCredentialsInExport
           drawFooter(pageCount);
           doc.addPage();
           pageCount += 1;
-          drawHeader(pageCount);
+          drawHeader();
           drawTableHeader(18);
           y = 26; 
         }
@@ -1395,7 +1418,7 @@ ${includeCredentialsInExport
         drawFooter(pageCount);
         doc.addPage();
         pageCount += 1;
-        drawHeader(pageCount);
+        drawHeader();
         y = 18;
       }
 
@@ -1419,10 +1442,47 @@ ${includeCredentialsInExport
 
       drawFooter(pageCount);
 
-      const formattedDate = new Date().toISOString().split('T')[0];
-      doc.save(`auditoria_seguridad_red_${formattedDate}.pdf`);
+      let appendedFloorCount = 0;
+      if (includeFloorPlan) {
+        const plans = await asyncGetItem<FloorPlanData[]>('redmonitor_architectural_floor_plans_v1', []);
+        const plansWithImages = Array.isArray(plans)
+          ? plans.filter((p) => Boolean(p?.imageDataUrl))
+          : [];
+        if (plansWithImages.length > 0) {
+          for (const floorPlan of plansWithImages) {
+            const ok = await appendFloorPlanPagesToPdf(doc, floorPlan, devicesToExport, locationName, {
+              startOnNewPage: true
+            });
+            if (ok) appendedFloorCount++;
+          }
+        } else {
+          onAddLog("ℹ️ No se encontró una imagen de plano arquitectónico cargada; se exportó únicamente la auditoría de red.", "info");
+        }
+      }
 
-      onAddLog("🏆 Reporte en PDF compilado y descargado exitosamente. Sello oficial de RedMonitor asignado.", "success");
+      const formattedDate = new Date().toISOString().split('T')[0];
+      doc.save(
+        appendedFloorCount > 0
+          ? `auditoria_completa_con_plano_${formattedDate}.pdf`
+          : `auditoria_seguridad_red_${formattedDate}.pdf`
+      );
+
+      logAuditTrailEvent({
+        category: 'export',
+        action: appendedFloorCount > 0
+          ? `Exportación PDF Unificado (${devicesToExport.length} dispositivos, ${appendedFloorCount} plano(s))`
+          : `Exportación PDF de Auditoría (${devicesToExport.length} dispositivos)`,
+        target: locationName || 'Sede Local',
+        details: includeCredentialsInExport ? 'Incluye credenciales' : 'Sin credenciales',
+        severity: includeCredentialsInExport ? 'warning' : 'info'
+      });
+
+      onAddLog(
+        appendedFloorCount > 0
+          ? `🏆 Reporte PDF Unificado (Auditoría + ${appendedFloorCount} Plano(s) Arquitectónico(s)) descargado exitosamente.`
+          : "🏆 Reporte en PDF compilado y descargado exitosamente. Sello oficial de RedMonitor asignado.",
+        "success"
+      );
     } catch (e: any) {
       console.error(e);
       onAddLog(`❌ Error al generar el PDF: ${e.message || e}`, "error");
@@ -1460,6 +1520,30 @@ ${includeCredentialsInExport
             <Layers className="h-3.5 w-3.5" />
             <span>Plano Arquitectónico y Convenciones</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('diff')}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubTab === 'diff'
+                ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+            }`}
+          >
+            <GitCompare className="h-3.5 w-3.5" />
+            <span>Comparar Auditorías (Diff)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('ipam')}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              activeSubTab === 'ipam'
+                ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+            }`}
+          >
+            <Network className="h-3.5 w-3.5" />
+            <span>IPAM & Reservas DHCP</span>
+          </button>
         </div>
 
         <div className="px-2.5 py-1 text-[10px] font-mono text-slate-400 flex items-center gap-2">
@@ -1476,6 +1560,16 @@ ${includeCredentialsInExport
           locationName={locationName}
           onAddLog={onAddLog}
           onUpdateDeviceLocation={onUpdateDeviceLocation}
+        />
+      )}
+
+      {(activeSubTab === 'diff' || activeSubTab === 'ipam') && (
+        <AuditDiffAndIpamPanel
+          mode={activeSubTab}
+          devices={devices}
+          locationName={locationName}
+          auditHistory={auditHistory}
+          onAddLog={onAddLog}
         />
       )}
 
@@ -1670,9 +1764,9 @@ ${includeCredentialsInExport
           </button>
 
           <button
-            onClick={exportAsPDF}
+            onClick={() => exportAsPDF({ includeFloorPlan: false })}
             disabled={isExporting !== null || devicesToExport.length === 0}
-            className="bg-rose-900/40 hover:bg-rose-800 text-rose-200 hover:text-white font-bold py-1.5 px-3 rounded-xs border border-rose-850 text-[11px] flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            className="bg-rose-900/40 hover:bg-rose-800 text-rose-200 hover:text-white font-bold py-1.5 px-3 rounded-xs border border-rose-850 text-[11px] flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             title={`Exportar los ${devicesToExport.length} dispositivos marcados en el checklist a PDF`}
           >
             {isExporting === 'pdf' ? (
@@ -1684,6 +1778,22 @@ ${includeCredentialsInExport
               {isExporting === 'pdf'
                 ? 'Compilando PDF...'
                 : `Exportar PDF (${devicesToExport.length})`}
+            </span>
+          </button>
+
+          <button
+            onClick={() => exportAsPDF({ includeFloorPlan: true })}
+            disabled={isExporting !== null || devicesToExport.length === 0}
+            className="bg-amber-900/40 hover:bg-amber-800 text-amber-200 hover:text-white font-bold py-1.5 px-3 rounded-xs border border-amber-700/60 text-[11px] flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            title="Exportar un PDF unificado con la tabla de auditoría y el plano arquitectónico numerado"
+          >
+            {isExporting === 'pdf_unified' ? (
+              <RefreshCw className="h-3.5 w-3.5 text-amber-300 animate-spin" />
+            ) : (
+              <Layers className="h-3.5 w-3.5 text-amber-300" />
+            )}
+            <span>
+              {isExporting === 'pdf_unified' ? 'Generando Unificado...' : 'PDF Completo (+ Plano)'}
             </span>
           </button>
 
@@ -2154,6 +2264,29 @@ ${includeCredentialsInExport
             </span>
           </button>
 
+          {onClearAllCredentials && devices.some(d => Boolean(d.usuario || d.clave)) && (
+            <button
+              type="button"
+              onClick={async () => {
+                const confirmed = await confirmAction({
+                  title: 'Limpiar Credenciales Cifradas',
+                  message: '¿Desea eliminar todos los usuarios y claves guardados en la bóveda cifrada local? Esta acción no afecta el escaneo de red.',
+                  confirmText: 'Limpiar Credenciales',
+                  cancelText: 'Cancelar',
+                  variant: 'danger'
+                });
+                if (confirmed) {
+                  onClearAllCredentials();
+                }
+              }}
+              className="px-2.5 py-1.5 rounded border border-rose-500/40 bg-rose-950/30 hover:bg-rose-900/50 text-rose-300 hover:text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              title="Borrar todas las credenciales almacenadas en el navegador"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Limpiar Credenciales</span>
+            </button>
+          )}
+
           {/* Subnet Segment Selector */}
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-slate-500 shrink-0" />
@@ -2390,18 +2523,34 @@ ${includeCredentialsInExport
                             />
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleStartEditingCreds(d)}
-                            className="bg-slate-950/80 hover:bg-slate-900 px-2.5 py-1 rounded text-[11px] text-cyan-300 border border-slate-800 hover:border-cyan-500/50 flex items-center gap-1.5 w-fit font-mono cursor-pointer transition-all group"
-                            title="Haga clic para asignar o editar el usuario de acceso del dispositivo"
-                          >
-                            <User className="h-3 w-3 text-cyan-400 shrink-0" />
-                            <span className={d.usuario ? 'text-cyan-200' : 'text-slate-500 italic'}>
-                              {d.usuario || 'Asignar usuario'}
-                            </span>
-                            <Pencil className="h-2.5 w-2.5 text-cyan-400/60 opacity-0 group-hover:opacity-100 transition-opacity" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditingCreds(d)}
+                              className="bg-slate-950/80 hover:bg-slate-900 px-2.5 py-1 rounded text-[11px] text-cyan-300 border border-slate-800 hover:border-cyan-500/50 flex items-center gap-1.5 w-fit font-mono cursor-pointer transition-all group"
+                              title="Haga clic para asignar o editar el usuario de acceso del dispositivo"
+                            >
+                              <User className="h-3 w-3 text-cyan-400 shrink-0" />
+                              <span className={d.usuario ? 'text-cyan-200' : 'text-slate-500 italic'}>
+                                {d.usuario || 'Asignar usuario'}
+                              </span>
+                              <Pencil className="h-2.5 w-2.5 text-cyan-400/60 opacity-0 group-hover:opacity-100 transition-opacity" />
+                            </button>
+                            {d.usuario && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickCopyCredential(d, 'usuario', d.usuario || '')}
+                                className="p-1 rounded bg-slate-950/80 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-cyan-300 cursor-pointer shrink-0"
+                                title="Copiar usuario"
+                              >
+                                {copiedCredKey === `${d.id}:usuario` ? (
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </td>
 
@@ -2448,22 +2597,38 @@ ${includeCredentialsInExport
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleStartEditingCreds(d)}
-                            className="bg-slate-950/80 hover:bg-slate-900 px-2.5 py-1 rounded text-[11px] text-amber-300 border border-slate-800 hover:border-amber-500/50 flex items-center gap-1.5 w-fit font-mono cursor-pointer transition-all group"
-                            title="Haga clic para asignar o editar la clave de acceso del dispositivo"
-                          >
-                            <KeyRound className="h-3 w-3 text-amber-400 shrink-0" />
-                            <span className={d.clave ? 'text-amber-200' : 'text-slate-500 italic'}>
-                              {d.clave
-                                ? showPasswords
-                                  ? d.clave
-                                  : '••••••••'
-                                : 'Asignar clave'}
-                            </span>
-                            <Pencil className="h-2.5 w-2.5 text-amber-400/60 opacity-0 group-hover:opacity-100 transition-opacity" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditingCreds(d)}
+                              className="bg-slate-950/80 hover:bg-slate-900 px-2.5 py-1 rounded text-[11px] text-amber-300 border border-slate-800 hover:border-amber-500/50 flex items-center gap-1.5 w-fit font-mono cursor-pointer transition-all group"
+                              title="Haga clic para asignar o editar la clave de acceso del dispositivo"
+                            >
+                              <KeyRound className="h-3 w-3 text-amber-400 shrink-0" />
+                              <span className={d.clave ? 'text-amber-200' : 'text-slate-500 italic'}>
+                                {d.clave
+                                  ? showPasswords
+                                    ? d.clave
+                                    : '••••••••'
+                                  : 'Asignar clave'}
+                              </span>
+                              <Pencil className="h-2.5 w-2.5 text-amber-400/60 opacity-0 group-hover:opacity-100 transition-opacity" />
+                            </button>
+                            {d.clave && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickCopyCredential(d, 'clave', d.clave || '')}
+                                className="p-1 rounded bg-slate-950/80 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-amber-300 cursor-pointer shrink-0"
+                                title="Copiar clave (se limpia automáticamente en 15s)"
+                              >
+                                {copiedCredKey === `${d.id}:clave` ? (
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </td>
 
@@ -2589,6 +2754,9 @@ ${includeCredentialsInExport
         </>
       )}
 
+      {dialogElement}
     </div>
   );
 }
+
+export default React.memo(NetworkAudit);

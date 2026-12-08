@@ -4,6 +4,7 @@ import {
   History, Server, Activity, Terminal, ArrowRight, 
   Clock, ShieldCheck, Check, Layers, Cpu, HelpCircle, AlertCircle
 } from 'lucide-react';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface SystemUpdatesPanelProps {
   onAddLog: (msg: string, type: 'success' | 'info' | 'warning' | 'error') => void;
@@ -70,7 +71,7 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
   // Load current version and stats
   const fetchVersionAndStats = async () => {
     try {
-      const res = await fetch('/api/system/version');
+      const res = await apiFetch('/api/system/version');
       const data = await res.json();
       if (data) {
         if (data.version) {
@@ -120,7 +121,7 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
     localStorage.setItem('redmonitor_update_channel', targetChannel);
 
     try {
-      const res = await fetch(`/api/system/check-updates?channel=${targetChannel}`);
+      const res = await apiFetch(`/api/system/check-updates?channel=${targetChannel}`);
       const data = await res.json();
       
       // Artificial delay for premium network sweep checking look
@@ -150,7 +151,7 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
 
     pollingIntervalRef.current = setInterval(async () => {
       try {
-        const res = await fetch('/api/system/update-status');
+        const res = await apiFetch('/api/system/update-status');
         const task: UpdateTask = await res.json();
         setUpdateTask(task);
 
@@ -179,7 +180,7 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
     onAddLog(`⚙️ Iniciando proceso de descarga e instalación en caliente para v${latestUpdateInfo.latestVersion}...`, 'info');
 
     try {
-      const res = await fetch('/api/system/trigger-update', {
+      const res = await apiFetch('/api/system/trigger-update', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'

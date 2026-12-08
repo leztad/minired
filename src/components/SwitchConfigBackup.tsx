@@ -3,6 +3,7 @@ import {
   Server, GitCompare, History, FileText, Download, Plus, Trash2,
   RefreshCw, CheckCircle2, ShieldCheck, ArrowRight, Copy, Check, Upload
 } from 'lucide-react';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 export interface ConfigRevision {
   id: string;
@@ -78,7 +79,7 @@ export default function SwitchConfigBackup() {
   const fetchSwitches = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/configs/switches');
+      const res = await apiFetch('/api/configs/switches');
       if (res.ok) {
         const data: SwitchBackupDevice[] = await res.json();
         setSwitches(data);
@@ -127,7 +128,7 @@ export default function SwitchConfigBackup() {
 
     setIsDiffLoading(true);
     try {
-      const res = await fetch('/api/configs/diff', {
+      const res = await apiFetch('/api/configs/diff', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -151,7 +152,7 @@ export default function SwitchConfigBackup() {
     e.preventDefault();
     if (!selectedSwitchId || !newRevText) return;
     try {
-      const res = await fetch('/api/configs/revisions', {
+      const res = await apiFetch('/api/configs/revisions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -179,7 +180,7 @@ export default function SwitchConfigBackup() {
     e.preventDefault();
     if (!newDeviceData.name || !newDeviceData.ip) return;
     try {
-      const res = await fetch('/api/configs/switches', {
+      const res = await apiFetch('/api/configs/switches', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
