@@ -10,6 +10,7 @@ interface PacketLossStabilityTestProps {
   devices: Device[];
   subnetSegment: string;
   onAddLog: (msg: string, type: 'info' | 'success' | 'warning' | 'error') => void;
+  initialTargetIp?: string;
 }
 
 interface PacketResult {
@@ -22,7 +23,8 @@ interface PacketResult {
 export default function PacketLossStabilityTest({
   devices,
   subnetSegment,
-  onAddLog
+  onAddLog,
+  initialTargetIp
 }: PacketLossStabilityTestProps) {
   // Find gateway device if present
   const defaultGateway = devices.find(d => 
@@ -33,11 +35,20 @@ export default function PacketLossStabilityTest({
   )?.ip || '192.168.1.1';
 
   // Target config
-  const [targetType, setTargetType] = useState<'gateway' | 'dns_google' | 'cloudflare' | 'custom'>('gateway');
-  const [customTarget, setCustomTarget] = useState<string>('8.8.8.8');
+  const [targetType, setTargetType] = useState<'gateway' | 'dns_google' | 'cloudflare' | 'custom'>(
+    initialTargetIp ? 'custom' : 'gateway'
+  );
+  const [customTarget, setCustomTarget] = useState<string>(initialTargetIp || '8.8.8.8');
   const [packetCount, setPacketCount] = useState<number>(50); // 20, 50, 100, or -1 for continuous
   const [packetInterval, setPacketInterval] = useState<number>(200); // ms
   const [packetSize, setPacketSize] = useState<number>(32); // bytes
+
+  useEffect(() => {
+    if (initialTargetIp) {
+      setTargetType('custom');
+      setCustomTarget(initialTargetIp);
+    }
+  }, [initialTargetIp]);
 
   // Running test state
   const [isRunning, setIsRunning] = useState<boolean>(false);

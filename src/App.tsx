@@ -30,6 +30,12 @@ import { asyncGetItem, asyncSetItem, asyncRemoveItem } from './utils/storageUtil
 import { applyDeviceCustomizations } from './utils/deviceCustomizationUtils';
 import { useConfirmDialog } from './components/ConfirmDialogModal';
 import { apiFetch } from './utils/apiAuthInterceptor';
+import {
+  ActiveViewId,
+  NAV_MODULES,
+  resolveModuleForView,
+  getViewDisplayTitle
+} from './utils/navigationConfig';
 
 // Optimized code-splitting with React.lazy for heavy secondary views
 const TestingCenter = React.lazy(() => import('./components/TestingCenter'));
@@ -301,7 +307,7 @@ export default function App() {
   const [locationName, setLocationName] = useState<string>(() => {
     return localStorage.getItem('netmonitor_current_location') || '';
   });
-  const [showLocationModal, setShowLocationModal] = useState<boolean>(true);
+  const [showLocationModal, setShowLocationModal] = useState<boolean>(false);
   const [showPostScanLocationModal, setShowPostScanLocationModal] = useState<boolean>(false);
   const [loadedProfileId, setLoadedProfileId] = useState<string | null>(null);
 
@@ -510,34 +516,10 @@ export default function App() {
   const [calcCidr, setCalcCidr] = useState<number>(24);
   
   // Navigation
-  const [activeView, setActiveView] = useState<
-    | 'vista_general'
-    | 'sensores'
-    | 'dispositivos'
-    | 'snmp_telemetry'
-    | 'topologia_switches'
-    | 'notificaciones'
-    | 'ancho_banda'
-    | 'testeo'
-    | 'ai_diagnostic'
-    | 'speed_test'
-    | 'auditorias_red'
-    | 'wiki_soporte'
-    | 'event_logger'
-    | 'diseno_red'
-    | 'instalador_desktop'
-    | 'configuracion'
-    | 'syslog_traps'
-    | 'mantenimiento'
-    | 'auditoria_ssl'
-    | 'seguridad_rogue'
-    | 'reportes_sla'
-    | 'respaldos_config'
-    | 'informes_optimizacion'
-    | 'estabilidad_red'
-  >('vista_general');
+  const [activeView, setActiveView] = useState<ActiveViewId>('vista_general');
   const [auditSubTab, setAuditSubTab] = useState<'audit' | 'floorplan'>('audit');
   const [snmpTargetIp, setSnmpTargetIp] = useState<string>('192.168.1.1');
+  const [stabilityTargetIp, setStabilityTargetIp] = useState<string | undefined>(undefined);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('netmonitor_theme') as 'dark' | 'light') || 'dark';
   });
@@ -2427,7 +2409,9 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         setScanDurationSec(duration);
         setLastScanDone(true);
         setIsScanning(false);
-        setShowPostScanLocationModal(true);
+        if (!locationName.trim()) {
+          setShowPostScanLocationModal(true);
+        }
 
         // Latency aggregates
         const validPings = activeHostsFiltered.filter(d => d.ping !== null).map(d => d.ping as number);
@@ -3673,19 +3657,31 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             LAN {subnetSegment}
           </li>
           <li className="text-slate-600">›</li>
-          <li className="bg-slate-800 px-2 py-0.5 rounded-sm text-slate-300 font-bold leading-none text-[10px] uppercase">
-            {activeView === 'vista_general' ? 'Vista general' : 
-             activeView === 'sensores' ? 'Sensores' : 
-             activeView === 'dispositivos' ? 'Dispositivos' : 
-             activeView === 'ancho_banda' ? 'Ancho de Banda' : 
-             activeView === 'wiki_soporte' ? 'Wiki y Soporte' :
-             activeView === 'configuracion' ? 'Configuración' :
-             activeView === 'event_logger' ? 'Consola de Eventos' :
-             activeView === 'diseno_red' ? 'Herramientas L2/L3' :
-             activeView === 'informes_optimizacion' ? 'Informes & Optimización' :
-             activeView === 'auditorias_red' ? (auditSubTab === 'floorplan' ? 'Plano Arquitectónico' : 'Auditorías de Red') :
-             'Pruebas y Diagnóstico'}
-          </li>
+          {(() => {
+            const currentMod = resolveModuleForView(activeView);
+            const subTitle = getViewDisplayTitle(activeView, auditSubTab);
+            return (
+              <>
+                <li
+                  className="text-slate-400 hover:text-slate-200 cursor-pointer font-semibold"
+                  onClick={() => {
+                    setActiveView(currentMod.defaultView);
+                    if (currentMod.defaultView === 'auditorias_red') setAuditSubTab('audit');
+                  }}
+                >
+                  {currentMod.label}
+                </li>
+                {currentMod.id !== 'resumen' && (
+                  <>
+                    <li className="text-slate-600">›</li>
+                    <li className="text-slate-200 font-semibold text-[11px]">
+                      {subTitle}
+                    </li>
+                  </>
+                )}
+              </>
+            );
+          })()}
         </ul>
 
         <div className="flex items-center gap-3">
@@ -3812,107 +3808,90 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           {interfaceMode === 'simple' ? (
             <div className="space-y-4">
               <div>
-                <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2 px-1 font-display">Vistas Principales</h4>
+                <h4 className="text-[11px] font-semibold text-slate-500 mb-2 px-1">Menú Principal</h4>
                 <ul className="space-y-1 text-xs">
                   <li>
-                    <button 
+                    <button
                       onClick={() => { setActiveView('vista_general'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 font-medium transition-colors ${
-                        activeView === 'vista_general' 
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
+                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 transition-colors cursor-pointer ${
+                        activeView === 'vista_general'
+                          ? 'bg-slate-800/80 text-white font-semibold border border-slate-700/80'
+                          : 'hover:bg-slate-900/50 text-slate-400 hover:text-slate-200 border border-transparent'
                       }`}
                       id="simple-nav-vista-general"
                     >
                       <Activity className="h-4 w-4 text-cyan-400 shrink-0" />
-                      <div>
-                        <div className="font-semibold text-xs">Vista general</div>
-                        <div className="text-[10px] text-slate-500">Semáforo y estado de salud</div>
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate">Resumen</div>
+                        <div className="text-[11px] text-slate-500 truncate">Estado de salud</div>
                       </div>
                     </button>
                   </li>
                   <li>
-                    <button 
+                    <button
                       onClick={() => { setActiveView('dispositivos'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 font-medium transition-colors ${
-                        activeView === 'dispositivos' 
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
+                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 transition-colors cursor-pointer ${
+                        activeView === 'dispositivos'
+                          ? 'bg-slate-800/80 text-white font-semibold border border-slate-700/80'
+                          : 'hover:bg-slate-900/50 text-slate-400 hover:text-slate-200 border border-transparent'
                       }`}
                       id="simple-nav-dispositivos"
                     >
-                      <Server className="h-4 w-4 text-indigo-400 shrink-0" />
-                      <div>
-                        <div className="font-semibold text-xs">Dispositivos Conectados</div>
-                        <div className="text-[10px] text-slate-500">{devices.length} equipos detectados</div>
+                      <Server className="h-4 w-4 text-cyan-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate">Equipos Conectados</div>
+                        <div className="text-[11px] text-slate-500 tabular-nums truncate">{devices.length} detectados</div>
                       </div>
                     </button>
                   </li>
                   <li>
-                    <button 
-                      onClick={() => { setActiveView('informes_optimizacion'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 font-medium transition-colors ${
-                        activeView === 'informes_optimizacion' 
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                      }`}
-                      id="simple-nav-informes"
-                    >
-                      <FileText className="h-4 w-4 text-purple-400 shrink-0" />
-                      <div>
-                        <div className="font-semibold text-xs">Informes & Optimización</div>
-                        <div className="text-[10px] text-slate-500">Salud, problemas y exportar PDF</div>
-                      </div>
-                    </button>
-                  </li>
-                  <li>
-                    <button 
+                    <button
                       onClick={() => { setActiveView('speed_test'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 font-medium transition-colors ${
-                        activeView === 'speed_test' 
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
+                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 transition-colors cursor-pointer ${
+                        activeView === 'speed_test' || activeView === 'estabilidad_red'
+                          ? 'bg-slate-800/80 text-white font-semibold border border-slate-700/80'
+                          : 'hover:bg-slate-900/50 text-slate-400 hover:text-slate-200 border border-transparent'
                       }`}
                       id="simple-nav-speedtest"
                     >
-                      <Gauge className="h-4 w-4 text-emerald-400 shrink-0" />
-                      <div>
-                        <div className="font-semibold text-xs">Prueba de Velocidad</div>
-                        <div className="text-[10px] text-slate-500">Test de conexión a Internet</div>
+                      <Gauge className="h-4 w-4 text-cyan-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate">Velocidad y Estabilidad</div>
+                        <div className="text-[11px] text-slate-500 truncate">Internet, jitter y cortes</div>
                       </div>
                     </button>
                   </li>
                   <li>
-                    <button 
-                      onClick={() => { setActiveView('estabilidad_red'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 font-medium transition-colors ${
-                        activeView === 'estabilidad_red' 
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
+                    <button
+                      onClick={() => { setActiveView('informes_optimizacion'); setIsMobileMenuOpen(false); }}
+                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 transition-colors cursor-pointer ${
+                        activeView === 'informes_optimizacion' || activeView === 'auditorias_red'
+                          ? 'bg-slate-800/80 text-white font-semibold border border-slate-700/80'
+                          : 'hover:bg-slate-900/50 text-slate-400 hover:text-slate-200 border border-transparent'
                       }`}
-                      id="simple-nav-estabilidad"
+                      id="simple-nav-informes"
                     >
-                      <Activity className="h-4 w-4 text-rose-400 shrink-0" />
-                      <div>
-                        <div className="font-semibold text-xs">Pérdida & Estabilidad</div>
-                        <div className="text-[10px] text-slate-500">Jitter, microcortes y drop</div>
+                      <FileText className="h-4 w-4 text-cyan-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate">Informes y Auditoría</div>
+                        <div className="text-[11px] text-slate-500 truncate">Planos, PDF y Excel</div>
                       </div>
                     </button>
                   </li>
                   <li>
-                    <button 
+                    <button
                       onClick={() => { setActiveView('wiki_soporte'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 font-medium transition-colors ${
-                        activeView === 'wiki_soporte' 
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
+                      className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 transition-colors cursor-pointer ${
+                        activeView === 'wiki_soporte'
+                          ? 'bg-slate-800/80 text-white font-semibold border border-slate-700/80'
+                          : 'hover:bg-slate-900/50 text-slate-400 hover:text-slate-200 border border-transparent'
                       }`}
                       id="simple-nav-wiki"
                     >
-                      <HelpCircle className="h-4 w-4 text-amber-400 shrink-0" />
-                      <div>
-                        <div className="font-semibold text-xs">Wiki y Ayuda</div>
-                        <div className="text-[10px] text-slate-500">Preguntas y manual de red</div>
+                      <HelpCircle className="h-4 w-4 text-cyan-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate">Ayuda</div>
+                        <div className="text-[11px] text-slate-500 truncate">Manual y glosario</div>
                       </div>
                     </button>
                   </li>
@@ -3920,433 +3899,81 @@ Generado por: RedMonitor Network Diagnostic Tool`;
               </div>
 
               {/* SIMPLE MODE HELPER CALLOUT */}
-              <div className="p-3.5 bg-gradient-to-b from-slate-900/80 to-slate-950 border border-slate-800/80 rounded-md text-xs space-y-2">
-                <div className="flex items-center gap-1.5 text-cyan-400 font-bold text-[11px]">
-                  <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Modo Simple Activo</span>
-                </div>
+              <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-md text-xs space-y-2">
+                <div className="text-cyan-400 font-semibold text-xs">Modo Simple activo</div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Interfaz clara y sin tecnicismos. Para acceder a consolas avanzadas (SNMP, Syslog, topología L2 y respaldos):
+                  Vista enfocada en tareas diarias. Activa el modo avanzado para SNMP, Syslog y seguridad SOC.
                 </p>
                 <button
                   type="button"
                   onClick={() => handleSetInterfaceMode('advanced')}
-                  className="w-full py-1.5 px-2 bg-slate-900 hover:bg-slate-800 text-cyan-400 hover:text-cyan-300 font-bold rounded text-[10px] uppercase tracking-wider border border-cyan-500/30 hover:border-cyan-500/50 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  className="w-full py-1.5 px-3 bg-slate-950 hover:bg-slate-800 text-cyan-400 hover:text-cyan-300 font-semibold rounded text-xs border border-slate-700 transition-colors cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <Sliders className="h-3 w-3" />
+                  <Sliders className="h-3.5 w-3.5" />
                   <span>Activar Modo Avanzado</span>
                 </button>
               </div>
             </div>
           ) : (
             <div>
-              <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2 px-1 font-display">Navegación</h4>
+              <h4 className="text-[11px] font-semibold text-slate-500 mb-2 px-1">Módulos</h4>
               <ul className="space-y-1 text-xs">
-              <li>
-                <button 
-                  onClick={() => { setActiveView('vista_general'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'vista_general' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Activity className="h-3.5 w-3.5" />
-                  <span>Vista general</span>
-                </button>
-              </li>
-              {enabledFeatures.sensores !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('sensores'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'sensores' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Cpu className="h-3.5 w-3.5" />
-                    <span>Sensores</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.dispositivos !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('dispositivos'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'dispositivos' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Server className="h-3.5 w-3.5" />
-                    <span>Dispositivos</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.snmp_telemetry !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('snmp_telemetry'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'snmp_telemetry' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                    id="nav-snmp-telemetry-btn"
-                  >
-                    <Radio className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>Telemetría SNMP</span>
-                    <span className="ml-auto bg-cyan-500/15 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">MIB</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.topologia_switches !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('topologia_switches'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'topologia_switches' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                    id="nav-topology-switches-btn"
-                  >
-                    <Network className="h-3.5 w-3.5 text-indigo-400" />
-                    <span>Topología L2 Switches</span>
-                    <span className="ml-auto bg-indigo-500/15 text-indigo-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-indigo-500/20">LLDP/CDP</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.notificaciones !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('notificaciones'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'notificaciones' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                    id="nav-notificaciones-btn"
-                  >
-                    <Bell className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>Notificaciones</span>
-                    <span className="ml-auto bg-emerald-500/15 text-emerald-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-emerald-500/20">ALERTAS</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.ancho_banda !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('ancho_banda'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'ancho_banda' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Activity className="h-3.5 w-3.5" />
-                    <span>Ancho de Banda</span>
-                    <span className="ml-auto bg-emerald-500/10 text-emerald-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-emerald-500/20">VIVO</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.testeo !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('testeo'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'testeo' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    <span>Consola de Pruebas</span>
-                    <span className="ml-auto bg-cyan-500/10 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">TEST</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.ai_diagnostic !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('ai_diagnostic'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'ai_diagnostic' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Brain className="h-3.5 w-3.5 text-purple-400 animate-pulse" />
-                    <span>Copiloto de Red AI</span>
-                    <span className="ml-auto bg-purple-500/15 text-purple-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-purple-500/20">GEMINI</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.speed_test !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('speed_test'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'speed_test' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Gauge className="h-3.5 w-3.5 text-cyan-500" />
-                    <span>Prueba de Velocidad</span>
-                    <span className="ml-auto bg-cyan-500/10 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">MEGABITS</span>
-                  </button>
-                </li>
-              )}
-              <li>
-                <button 
-                  onClick={() => { setActiveView('estabilidad_red'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'estabilidad_red' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Activity className="h-3.5 w-3.5 text-rose-400" />
-                  <span>Estabilidad & Jitter</span>
-                  <span className="ml-auto bg-rose-500/10 text-rose-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-rose-500/20">PAQUETES</span>
-                </button>
-              </li>
-              {enabledFeatures.auditorias_red !== false && (
-                <>
-                  <li>
-                    <button 
-                      onClick={() => { setActiveView('auditorias_red'); setAuditSubTab('audit'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                        activeView === 'auditorias_red' && auditSubTab === 'audit'
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                      <span>Auditorías de Red</span>
-                      <span className="ml-auto bg-emerald-500/10 text-emerald-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-emerald-500/20">AUDITOR</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button 
-                      onClick={() => { setActiveView('auditorias_red'); setAuditSubTab('floorplan'); setIsMobileMenuOpen(false); }}
-                      className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                        activeView === 'auditorias_red' && auditSubTab === 'floorplan'
-                          ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                          : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <MapPin className="h-3.5 w-3.5 text-cyan-400" />
-                      <span>Plano Arquitectónico</span>
-                      <span className="ml-auto bg-cyan-500/10 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">PLANO</span>
-                    </button>
-                  </li>
-                </>
-              )}
-              {enabledFeatures.diseno_red !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('diseno_red'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'diseno_red' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                    id="nav-diseno-red-btn"
-                  >
-                    <Layers className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>Herramientas L2/L3</span>
-                    <span className="ml-auto bg-cyan-500/15 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">EMPRESA</span>
-                  </button>
-                </li>
-              )}
-              
-              <li>
-                <button 
-                  onClick={() => { setActiveView('ubicaciones_offline' as any); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'ubicaciones_offline' as any
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-ubicaciones-btn"
-                >
-                  <MapPin className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Ubicaciones Offline</span>
-                  <span className="ml-auto bg-cyan-500/15 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">CACHÉ</span>
-                </button>
-              </li>
+                {NAV_MODULES.map((mod) => {
+                  const activeMod = resolveModuleForView(activeView);
+                  const isModActive = activeMod.id === mod.id;
+                  const visibleTabs = mod.tabs.filter(
+                    (t) => !t.featureKey || enabledFeatures[t.featureKey] !== false
+                  );
+                  if (mod.tabs.length > 0 && visibleTabs.length === 0) {
+                    return null;
+                  }
+                  const targetTab = visibleTabs[0];
+                  const targetView = targetTab ? targetTab.view : mod.defaultView;
 
-              {enabledFeatures.event_logger !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('event_logger'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'event_logger' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                    id="nav-event-logger-btn"
-                  >
-                    <Terminal className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>Consola de Eventos</span>
-                    <span className="ml-auto bg-cyan-500/15 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">LOGGER</span>
-                  </button>
-                </li>
-              )}
-              {enabledFeatures.wiki_soporte !== false && (
-                <li>
-                  <button 
-                    onClick={() => { setActiveView('wiki_soporte'); setIsMobileMenuOpen(false); }}
-                    className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                      activeView === 'wiki_soporte' 
-                        ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                        : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                    }`}
-                    id="nav-wiki-btn"
-                  >
-                    <HelpCircle className="h-3.5 w-3.5 text-cyan-400 animate-pulse" />
-                    <span>Wiki y Soporte</span>
-                    <span className="ml-auto bg-cyan-500/15 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">WIKI</span>
-                  </button>
-                </li>
-              )}
+                  const ModIcon =
+                    mod.id === 'resumen'
+                      ? Activity
+                      : mod.id === 'red'
+                        ? Server
+                        : mod.id === 'diagnostico'
+                          ? Terminal
+                          : mod.id === 'auditoria'
+                            ? ShieldCheck
+                            : mod.id === 'seguridad'
+                              ? ShieldAlert
+                              : Settings;
 
-              <li>
-                <button 
-                  onClick={() => { setActiveView('configuracion'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'configuracion' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-configuracion-btn"
-                >
-                  <Settings className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Configuración</span>
-                  <span className="ml-auto bg-cyan-500/15 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">SISTEMA</span>
-                </button>
-              </li>
+                  return (
+                    <li key={mod.id}>
+                      <button
+                        onClick={() => {
+                          setActiveView(targetView);
+                          if (targetView === 'auditorias_red') {
+                            setAuditSubTab(targetTab?.auditSubTab || 'audit');
+                          }
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className={`w-full text-left py-2 px-2.5 rounded-md flex items-center gap-2.5 transition-colors cursor-pointer ${
+                          isModActive
+                            ? 'bg-slate-800/85 text-white font-semibold border border-slate-700/80'
+                            : 'hover:bg-slate-900/50 text-slate-400 hover:text-slate-200 border border-transparent'
+                        }`}
+                        id={`nav-module-${mod.id}-btn`}
+                      >
+                        <ModIcon
+                          className={`h-4 w-4 shrink-0 ${
+                            isModActive ? 'text-cyan-400' : 'text-slate-400'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold truncate">{mod.label}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{mod.subtitle}</div>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
 
-              {/* ENTERPRISE & SECURITY MODULES */}
-              <li className="pt-2">
-                <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1.5 px-1 font-display">Operaciones & Empresa</h4>
-              </li>
-
-              <li>
-                <button 
-                  onClick={() => { setActiveView('syslog_traps'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'syslog_traps' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-syslog-traps-btn"
-                >
-                  <Radio className="h-3.5 w-3.5 text-amber-400" />
-                  <span>Syslog & Traps SNMP</span>
-                  <span className="ml-auto bg-amber-500/15 text-amber-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-amber-500/20">UDP</span>
-                </button>
-              </li>
-
-              <li>
-                <button 
-                  onClick={() => { setActiveView('mantenimiento'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'mantenimiento' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-mantenimiento-btn"
-                >
-                  <BellOff className="h-3.5 w-3.5 text-amber-400" />
-                  <span>Ventanas de Mantenimiento</span>
-                  <span className="ml-auto bg-amber-500/15 text-amber-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-amber-500/20">MUTE</span>
-                </button>
-              </li>
-
-              <li>
-                <button 
-                  onClick={() => { setActiveView('auditoria_ssl'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'auditoria_ssl' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-auditoria-ssl-btn"
-                >
-                  <Lock className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Auditor SSL / TLS</span>
-                  <span className="ml-auto bg-emerald-500/15 text-emerald-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-emerald-500/20">TLS</span>
-                </button>
-              </li>
-
-              <li>
-                <button 
-                  onClick={() => { setActiveView('seguridad_rogue'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'seguridad_rogue' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-seguridad-rogue-btn"
-                >
-                  <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
-                  <span>Detección Rogue & ARP</span>
-                  <span className="ml-auto bg-rose-500/15 text-rose-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-rose-500/20">SOC</span>
-                </button>
-              </li>
-
-              <li>
-                <button 
-                  onClick={() => { setActiveView('reportes_sla'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'reportes_sla' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-reportes-sla-btn"
-                >
-                  <Award className="h-3.5 w-3.5 text-blue-400" />
-                  <span>Informes SLA & Uptime</span>
-                  <span className="ml-auto bg-blue-500/15 text-blue-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-blue-500/20">99.9%</span>
-                </button>
-              </li>
-
-              <li>
-                <button 
-                  onClick={() => { setActiveView('respaldos_config'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'respaldos_config' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-respaldos-config-btn"
-                >
-                  <GitCompare className="h-3.5 w-3.5 text-purple-400" />
-                  <span>Respaldos Switches & Diff</span>
-                  <span className="ml-auto bg-purple-500/15 text-purple-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-purple-500/20">CFG</span>
-                </button>
-              </li>
-
-              <li>
-                <button 
-                  onClick={() => { setActiveView('informes_optimizacion'); setIsMobileMenuOpen(false); }}
-                  className={`w-full text-left py-1.5 px-2.5 rounded-xs flex items-center gap-2 font-medium transition-colors ${
-                    activeView === 'informes_optimizacion' 
-                      ? 'bg-[#0f172a] text-cyan-400 font-semibold border-l-2 border-cyan-500' 
-                      : 'hover:bg-slate-900/40 text-slate-400 hover:text-slate-200'
-                  }`}
-                  id="nav-informes-optimizacion-btn"
-                >
-                  <FileText className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Informes & Optimización</span>
-                  <span className="ml-auto bg-cyan-500/15 text-cyan-400 font-mono text-[8px] tracking-wider px-1 py-0.2 rounded-xs border border-cyan-500/20">REPORTE</span>
-                </button>
-              </li>
 
               {/* Collapsible Subnet Folder Entry */}
               <li className="pt-2">
@@ -4610,8 +4237,134 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         </aside>
 
         {/* WORKSPACE CONTENT AREA */}
-        <main className="flex-1 p-4 lg:p-6 overflow-y-auto space-y-6 bg-transparent">
-          
+        <main className="flex-1 p-4 lg:p-6 overflow-y-auto space-y-5 bg-transparent">
+          {(() => {
+            const currentModule = resolveModuleForView(activeView);
+            const isSimpleDualView =
+              interfaceMode === 'simple' &&
+              (activeView === 'speed_test' ||
+                activeView === 'estabilidad_red' ||
+                activeView === 'informes_optimizacion' ||
+                activeView === 'auditorias_red');
+
+            if (activeView === 'vista_general') return null;
+
+            const simpleTabs =
+              activeView === 'speed_test' || activeView === 'estabilidad_red'
+                ? [
+                    { id: 'speed_test', view: 'speed_test' as ActiveViewId, label: 'Velocidad de Internet' },
+                    { id: 'estabilidad_red', view: 'estabilidad_red' as ActiveViewId, label: 'Estabilidad y Microcortes' }
+                  ]
+                : activeView === 'informes_optimizacion' || activeView === 'auditorias_red'
+                  ? [
+                      { id: 'informes_optimizacion', view: 'informes_optimizacion' as ActiveViewId, label: 'Resumen e Informes PDF' },
+                      { id: 'auditorias_red_audit', view: 'auditorias_red' as ActiveViewId, auditSubTab: 'audit' as const, label: 'Auditoría y Checklist' },
+                      { id: 'auditorias_red_floorplan', view: 'auditorias_red' as ActiveViewId, auditSubTab: 'floorplan' as const, label: 'Plano por Piso' }
+                    ]
+                  : [];
+
+            const tabsToRender =
+              interfaceMode === 'simple'
+                ? isSimpleDualView
+                  ? simpleTabs
+                  : []
+                : currentModule.tabs.filter(
+                    (t) => !t.featureKey || enabledFeatures[t.featureKey] !== false
+                  );
+
+            const isEventsGroup = activeView === 'event_logger' || activeView === 'syslog_traps';
+
+            return (
+              <div className="space-y-3 border-b border-slate-800/70 pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-white tracking-tight">
+                      {interfaceMode === 'simple' ? getViewDisplayTitle(activeView, auditSubTab) : currentModule.label}
+                    </h2>
+                    {currentModule.id === 'auditoria' && interfaceMode === 'advanced' && (
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Flujo guiado: 1. Revisa inventario y marca checklist · 2. Ubica en plano arquitectónico · 3. Exporta PDF/Excel o compara sedes ({locationName || 'Sede Local'}).
+                      </p>
+                    )}
+                  </div>
+                  {currentModule.id === 'auditoria' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowLocationModal(true)}
+                      className="text-xs bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-cyan-400" />
+                      <span>Sede: {locationName || 'Sede Local'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {tabsToRender.length > 0 && (
+                  <div className="flex items-center gap-1 p-1 bg-slate-900/70 border border-slate-800/80 rounded-lg overflow-x-auto">
+                    {tabsToRender.map((tab) => {
+                      const isTabActive =
+                        tab.view === 'auditorias_red'
+                          ? activeView === 'auditorias_red' && auditSubTab === (tab.auditSubTab || 'audit')
+                          : tab.id === 'eventos_syslog'
+                            ? isEventsGroup
+                            : activeView === tab.view;
+
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveView(tab.view);
+                            if (tab.view === 'auditorias_red') {
+                              setAuditSubTab(tab.auditSubTab || 'audit');
+                            }
+                          }}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            isTabActive
+                              ? 'bg-cyan-500 text-slate-950 font-semibold shadow-xs'
+                              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {isEventsGroup && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <span className="text-xs text-slate-500">Origen de eventos:</span>
+                    <div className="inline-flex items-center gap-1 p-0.5 bg-slate-950 border border-slate-800 rounded-md">
+                      <button
+                        type="button"
+                        onClick={() => setActiveView('event_logger')}
+                        className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          activeView === 'event_logger'
+                            ? 'bg-slate-800 text-cyan-400 font-semibold'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Bitácora Local en Vivo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView('syslog_traps')}
+                        className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          activeView === 'syslog_traps'
+                            ? 'bg-slate-800 text-cyan-400 font-semibold'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Syslog & Traps SNMP (UDP)
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* RENDER CHOSEN COMPONENT PATH */}
           {activeView === 'vista_general' && (
             interfaceMode === 'simple' ? (
@@ -5484,6 +5237,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                 devices={processedDevices}
                 subnetSegment={subnetSegment}
                 onAddLog={addAlert}
+                initialTargetIp={stabilityTargetIp}
               />
             </React.Suspense>
           )}
@@ -5530,7 +5284,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             </React.Suspense>
           )}
 
-          {activeView === ('ubicaciones_offline' as any) && (
+          {activeView === 'ubicaciones_offline' && (
             <React.Suspense fallback={<LazyLoadingFallback />}>
               <OfflineLocationsManager
                 currentLocationName={locationName}
@@ -5666,10 +5420,10 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             <span>Listo — Esperando primer escaneo de la subred {subnetSegment}...</span>
           )}
         </div>
-        <div className="font-sans text-slate-600 flex items-center gap-1.5">
+        <div className="font-sans text-slate-600 flex items-center gap-2">
           <span>RedMonitor v{systemVersion}</span>
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="text-slate-700">• Inspirado en PRTG Network Monitor</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-slate-600">Consola de Red</span>
         </div>
       </footer>
 
@@ -6402,6 +6156,45 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                   >
                     <Cpu className="h-3.5 w-3.5" />
                     <span>Telemetría SNMP</span>
+                  </button>
+
+                  {/* Contextual Topology Shortcut */}
+                  <button
+                    onClick={() => {
+                      setSnmpTargetIp(activeDiagDevice.ip);
+                      setActiveView('topologia_switches');
+                      setSelectedDevice(null);
+                    }}
+                    className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold py-1.5 px-3 rounded-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Network className="h-3.5 w-3.5 text-cyan-400" />
+                    <span>Topología L2</span>
+                  </button>
+
+                  {/* Contextual Stability Shortcut */}
+                  <button
+                    onClick={() => {
+                      setStabilityTargetIp(activeDiagDevice.ip);
+                      setActiveView('estabilidad_red');
+                      setSelectedDevice(null);
+                    }}
+                    className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold py-1.5 px-3 rounded-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Activity className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>Test Estabilidad</span>
+                  </button>
+
+                  {/* Contextual Audit Shortcut */}
+                  <button
+                    onClick={() => {
+                      setAuditSubTab('audit');
+                      setActiveView('auditorias_red');
+                      setSelectedDevice(null);
+                    }}
+                    className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold py-1.5 px-3 rounded-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />
+                    <span>Auditar</span>
                   </button>
                 </div>
 
