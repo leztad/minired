@@ -140,6 +140,17 @@ describe('Server Security, Persistence & Network Diagnostics', () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ip: '192.168.1.1' })
         }),
+        fetch(`${baseUrl}/api/tools/nslookup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'localhost' })
+        }),
+        fetch(`${baseUrl}/api/tools/tracert`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: '127.0.0.1' })
+        }),
+        fetch(`${baseUrl}/api/tools/sysinfo?cmd=ipconfig`),
         fetch(`${baseUrl}/api/tools/webprobe`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -153,7 +164,7 @@ describe('Server Security, Persistence & Network Diagnostics', () => {
       }
     });
 
-    it('blocks shell metacharacters in ping tool and loopback/metadata hosts in webprobe', async () => {
+    it('blocks shell metacharacters in ping, nslookup, tracert, and loopback/metadata hosts in webprobe', async () => {
       const badPing = await fetch(`${baseUrl}/api/tools/ping`, {
         method: 'POST',
         headers: {
@@ -163,6 +174,31 @@ describe('Server Security, Persistence & Network Diagnostics', () => {
         body: JSON.stringify({ ip: '8.8.8.8; ls' })
       });
       expect(badPing.status).toBe(400);
+
+      const badDns = await fetch(`${baseUrl}/api/tools/nslookup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ target: 'bad host; id' })
+      });
+      expect(badDns.status).toBe(400);
+
+      const badTrace = await fetch(`${baseUrl}/api/tools/tracert`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ target: '8.8.8.8 && cat /etc/passwd' })
+      });
+      expect(badTrace.status).toBe(400);
+
+      const badSysinfo = await fetch(`${baseUrl}/api/tools/sysinfo?cmd=unknowncmd`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      expect(badSysinfo.status).toBe(400);
 
       for (const blockedTarget of ['127.0.0.1', '169.254.169.254', 'localhost']) {
         const res = await fetch(`${baseUrl}/api/tools/webprobe`, {
@@ -174,6 +210,48 @@ describe('Server Security, Persistence & Network Diagnostics', () => {
           body: JSON.stringify({ ip: blockedTarget })
         });
         expect(res.status).toBe(400);
+      }
+    });
+
+    it('returns detailed real ping, dns, and OS sysinfo diagnostics for authenticated requests', async () => {
+      const pingRes = await fetch(`${baseUrl}/api/tools/ping`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ ip: '127.0.0.1', count: 2, size: 32 })
+      });
+      expect(pingRes.status).toBe(200);
+      const pingData = await pingRes.json();
+      expect(pingData.packetsSent).toBe(2);
+      expect(pingData.resolvedIp).toBe('127.0.0.1');
+      expect(Array.isArray(pingData.packetResults)).toBe(true);
+      expect(pingData.packetResults.length).toBe(2);
+
+      const dnsRes = await fetch(`${baseUrl}/api/tools/nslookup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ target: 'localhost' })
+      });
+      expect(dnsRes.status).toBe(200);
+      const dnsData = await dnsRes.json();
+      expect(dnsData.target).toBe('localhost');
+      expect(Array.isArray(dnsData.dnsServers)).toBe(true);
+      expect(Array.isArray(dnsData.ipv4)).toBe(true);
+      expect(dnsData.ipv4.every((ip: string) => !ip.startsWith('198.51.100.'))).toBe(true);
+
+      for (const cmd of ['ipconfig', 'arp', 'route', 'netstat']) {
+        const sysRes = await fetch(`${baseUrl}/api/tools/sysinfo?cmd=${cmd}`, {
+          headers: { Authorization: `Bearer ${validToken}` }
+        });
+        expect(sysRes.status).toBe(200);
+        const sysData = await sysRes.json();
+        expect(sysData.cmd).toBe(cmd);
+        expect(sysData.data).toBeDefined();
       }
     });
 

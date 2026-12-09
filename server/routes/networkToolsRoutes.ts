@@ -488,23 +488,20 @@ router.post("/api/tools/wol", authenticate, (req, res) => {
 
 // Honest Ping Tool (No fabricated latencies or fake 0% loss when ICMP fails!)
 router.post("/api/tools/ping", authenticate, async (req, res) => {
-  const { ip, count } = req.body || {};
+  const { ip, count, size } = req.body || {};
   if (!ip || typeof ip !== "string" || !isValidHostnameOrIp(ip)) {
     return res.status(400).json({ error: "Se requiere una dirección IP o hostname válido." });
   }
 
   const pingsCount = Math.min(10, Math.max(1, Number(count) || 4));
-  const samples: number[] = [];
-  let lost = 0;
+  const packetSize = Math.min(1472, Math.max(32, Number(size) || 32));
+  const { getDetailedPingSamples } = await import("../services/networkCmdService");
+  const details = await getDetailedPingSamples(ip, pingsCount, packetSize);
 
-  for (let i = 0; i < pingsCount; i++) {
-    const rPing = await getRealPing(ip, 1);
-    if (rPing !== null) {
-      samples.push(rPing);
-    } else {
-      lost++;
-    }
-  }
+  const samples = details.packets
+    .filter((p) => p.reachable && typeof p.latencyMs === "number")
+    .map((p) => p.latencyMs as number);
+  const lost = pingsCount - samples.length;
 
   const packetLossPercent = Math.round((lost / pingsCount) * 100);
   const minPing = samples.length > 0 ? Math.min(...samples) : null;
@@ -521,6 +518,9 @@ router.post("/api/tools/ping", authenticate, async (req, res) => {
 
   res.json({
     ip,
+    resolvedIp: details.resolvedIp,
+    ttl: details.ttl,
+    packetSize,
     reachable,
     packetsSent: pingsCount,
     packetsReceived: samples.length,
@@ -530,8 +530,53 @@ router.post("/api/tools/ping", authenticate, async (req, res) => {
     avgPing,
     jitter,
     samples,
+    packetResults: details.packets,
     status
   });
+});
+
+router.post("/api/tools/nslookup", authenticate, async (req, res) => {
+  const { target } = req.body || {};
+  if (!target || typeof target !== "string" || !isValidHostnameOrIp(target)) {
+    return res.status(400).json({ error: "Se requiere un dominio o IPv4 válido." });
+  }
+  const { runRealDnsLookup } = await import("../services/networkCmdService");
+  const result = await runRealDnsLookup(target);
+  return res.json(result);
+});
+
+router.post("/api/tools/tracert", authenticate, async (req, res) => {
+  const { target, maxHops } = req.body || {};
+  if (!target || typeof target !== "string" || !isValidHostnameOrIp(target)) {
+    return res.status(400).json({ error: "Se requiere un dominio o dirección IP válida." });
+  }
+  const { runRealTraceroute } = await import("../services/networkCmdService");
+  const result = await runRealTraceroute(target, Number(maxHops) || 12);
+  return res.json(result);
+});
+
+router.get("/api/tools/sysinfo", authenticate, async (req, res) => {
+  const cmd = String(req.query.cmd || "ipconfig").toLowerCase();
+  const {
+    getSystemIpConfigSnapshot,
+    getSystemArpSnapshot,
+    getSystemRoutesSnapshot,
+    getSystemSocketsSnapshot
+  } = await import("../services/networkCmdService");
+
+  if (cmd === "ipconfig" || cmd === "ifconfig") {
+    return res.json({ cmd, data: await getSystemIpConfigSnapshot() });
+  }
+  if (cmd === "arp") {
+    return res.json({ cmd, data: await getSystemArpSnapshot() });
+  }
+  if (cmd === "route") {
+    return res.json({ cmd, data: await getSystemRoutesSnapshot() });
+  }
+  if (cmd === "netstat") {
+    return res.json({ cmd, data: await getSystemSocketsSnapshot() });
+  }
+  return res.status(400).json({ error: "Subcomando sysinfo no soportado. Use ipconfig, arp, route o netstat." });
 });
 
 // Honest Web Probe (No hardcoded 200 OK when unreachable, and blocks loopback/metadata targets)

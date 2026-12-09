@@ -1,9 +1,16 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Terminal, Play, Trash2, ArrowRight, CornerDownLeft, Info, HelpCircle, 
-  Settings, ShieldAlert, Wifi, Globe, Server, ListCollapse, Command
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import {
+  Terminal,
+  Trash2,
+  ArrowRight,
+  CornerDownLeft,
+  Info,
+  Command,
+  Loader2,
+  Activity
 } from 'lucide-react';
 import { Device } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface NetworkCMDConsoleProps {
   devices: Device[];
@@ -17,95 +24,145 @@ interface CommandPreset {
   explanation: string;
 }
 
+interface TerminalLine {
+  text: string;
+  type: 'input' | 'output' | 'error' | 'success' | 'info';
+}
+
+function normalizeSubnet(rawSegment: string): { base: string; cidr: string } {
+  const clean = (rawSegment || '192.168.1.0/24').trim();
+  const ipWithoutMask = clean.split('/')[0];
+  const parts = ipWithoutMask.split('.');
+  const base =
+    parts.length >= 3 && parts[0] && parts[1] && parts[2]
+      ? `${parts[0]}.${parts[1]}.${parts[2]}`
+      : '192.168.1';
+  const cidr = clean.includes('/') ? clean : `${base}.0/24`;
+  return { base, cidr };
+}
+
+function isIpv4Literal(val: string): boolean {
+  const parts = val.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+}
+
 export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMDConsoleProps) {
+  const { base: subnetBase, cidr: subnetCidr } = useMemo(
+    () => normalizeSubnet(subnetSegment),
+    [subnetSegment]
+  );
+
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const [inputVal, setInputVal] = useState<string>('');
-  const [terminalLines, setTerminalLines] = useState<Array<{ text: string; type: 'input' | 'output' | 'error' | 'success' | 'info' }>>([
-    { text: 'Microsoft Windows [Versión 10.0.22631.3527]', type: 'info' },
-    { text: '(c) Microsoft Corporation. Todos los derechos reservados.', type: 'info' },
-    { text: '', type: 'info' },
-    { text: 'RedMonitor LAN CLI Terminal • Inicializado con éxito.', type: 'success' },
-    { text: `Rango de subred activo detectado: ${subnetSegment}.0/24`, type: 'info' },
-    { text: 'Escribe "help" o haz clic en un comando preestablecido para comenzar el diagnóstico físico.', type: 'info' },
+  const [isExecuting, setIsExecuting] = useState<boolean>(false);
+  const [terminalLines, setTerminalLines] = useState<TerminalLine[]>([
+    { text: 'RedMonitor Diagnostic Shell [Motor Real ICMP / DNS / OS]', type: 'info' },
+    { text: `Subred LAN configurada: ${subnetCidr} (Gateway estimado: ${subnetBase}.1)`, type: 'info' },
+    {
+      text: 'Todos los comandos ejecutan pruebas reales desde el host del servidor RedMonitor.',
+      type: 'success'
+    },
+    { text: 'Escribe "help" o selecciona un comando preestablecido para iniciar.', type: 'info' },
     { text: '', type: 'info' }
   ]);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const commandPresets: CommandPreset[] = [
-    { 
-      cmd: `ping ${subnetSegment}.1`, 
-      description: 'Prueba la conectividad y latencia hacia el Gateway de la red.', 
-      category: 'diagnóstico',
-      explanation: 'Envía un pulso ICMP Echo Request al Router Principal (.1) para comprobar si responde y medir el tiempo de respuesta en milisegundos.'
-    },
-    { 
-      cmd: 'ipconfig /all', 
-      description: 'Muestra la configuración de red completa del terminal local.', 
-      category: 'básicos',
-      explanation: 'Muestra la IP asignada localmente, máscara de subred, puerta de enlace predeterminada, servidor DNS y la dirección física MAC del host local.'
-    },
-    { 
-      cmd: 'arp -a', 
-      description: 'Lista la caché de la tabla de resolución de direcciones IP a MAC.', 
-      category: 'básicos',
-      explanation: 'Muestra el mapa dinámico de direcciones IP de todos los equipos con los que el terminal local ha tenido contacto y sus respectivas direcciones MAC físicas.'
-    },
-    { 
-      cmd: `nmap -sP ${subnetSegment}.0/24`, 
-      description: 'Escanea toda la subred local buscando hosts activos.', 
-      category: 'diagnóstico',
-      explanation: 'Realiza un barrido de pings masivo sobre las 254 direcciones IPv4 de la red para detectar qué dispositivos están en línea, reportando su estado y latencia.'
-    },
-    { 
-      cmd: 'netstat -an', 
-      description: 'Muestra conexiones TCP/UDP activas y puertos en escucha.', 
-      category: 'diagnóstico',
-      explanation: 'Lista todos los sockets de comunicación locales activos, mostrando puertos de origen, destino, direcciones IP externas y el estado de la sesión.'
-    },
-    { 
-      cmd: 'tracert google.com', 
-      description: 'Traza la ruta de saltos de red hacia un servidor externo.', 
-      category: 'diagnóstico',
-      explanation: 'Envía paquetes con TTL incremental para listar cada Router o Gateway intermedio por el que pasa la señal hasta salir de la LAN y alcanzar el destino global.'
-    },
-    { 
-      cmd: 'nslookup google.com', 
-      description: 'Consulta servidores DNS para resolver nombres de dominio.', 
-      category: 'básicos',
-      explanation: 'Interroga al DNS asignado para verificar si la resolución de nombres funciona y obtener la dirección IP externa de un dominio web.'
-    },
-    { 
-      cmd: 'route print', 
-      description: 'Imprime la tabla de enrutamiento IP local.', 
-      category: 'avanzados',
-      explanation: 'Muestra los caminos de salida de red configurados en el host, indicando qué interfaz utilizar para llegar a cada segmento de red destino.'
-    }
-  ];
+  const commandPresets: CommandPreset[] = useMemo(
+    () => [
+      {
+        cmd: `ping ${subnetBase}.1`,
+        description: 'Prueba ICMP real hacia el Gateway de la subred.',
+        category: 'diagnóstico',
+        explanation:
+          'Envía paquetes ICMP Echo Request reales desde el servidor RedMonitor y reporta TTL, IP resuelta y pérdida real de paquetes.'
+      },
+      {
+        cmd: 'ipconfig /all',
+        description: 'Muestra las interfaces reales IPv4, MAC, Gateway y DNS del host.',
+        category: 'básicos',
+        explanation:
+          'Consulta el sistema operativo del servidor RedMonitor para listar adaptadores activos, direcciones físicas, máscaras y servidores DNS.'
+      },
+      {
+        cmd: 'arp -a',
+        description: 'Lista la caché ARP real del kernel y hosts detectados en LAN.',
+        category: 'básicos',
+        explanation:
+          'Lee la tabla de vecinos ARP del kernel del sistema (/proc/net/arp / ip neigh / arp -a) y muestra adicionalmente los hosts activos en el inventario.'
+      },
+      {
+        cmd: `nmap -sP ${subnetCidr}`,
+        description: 'Barrido real de hosts activos en el rango de subred.',
+        category: 'diagnóstico',
+        explanation:
+          'Ejecuta descubrimiento activo sobre la subred sin datos demo forzados, midiendo latencia y resolviendo fabricantes por MAC.'
+      },
+      {
+        cmd: `nmap ${subnetBase}.1`,
+        description: 'Escaneo TCP de puertos abiertos en un host específico.',
+        category: 'diagnóstico',
+        explanation:
+          'Comprueba puertos TCP reales (21, 22, 53, 80, 443, 554, 3389, 8080, etc.) y captura banners HTTP/FTP/SSH activos.'
+      },
+      {
+        cmd: 'netstat -an',
+        description: 'Muestra sockets TCP/UDP reales y puertos en escucha del servidor.',
+        category: 'diagnóstico',
+        explanation:
+          'Inspecciona en vivo las sesiones de red activas y puertos abiertos en el sistema operativo (vía ss / netstat).'
+      },
+      {
+        cmd: 'tracert 8.8.8.8',
+        description: 'Traza saltos reales de capa 3 hasta el destino especificado.',
+        category: 'diagnóstico',
+        explanation:
+          'Ejecuta traceroute/tracert real (o sondeo incremental por TTL) para listar cada router intermedio que responde en ruta.'
+      },
+      {
+        cmd: 'nslookup google.com',
+        description: 'Consulta DNS real usando los resolvers activos del sistema.',
+        category: 'básicos',
+        explanation:
+          'Resuelve registros A (IPv4), AAAA (IPv6), CNAME o PTR inversos consultando directamente el DNS configurado en el host.'
+      },
+      {
+        cmd: 'route print',
+        description: 'Imprime la tabla real de enrutamiento IPv4 del sistema.',
+        category: 'avanzados',
+        explanation:
+          'Consulta las rutas del kernel (ip -4 route / route print) mostrando destinos, puertas de enlace e interfaces de salida.'
+      }
+    ],
+    [subnetBase, subnetCidr]
+  );
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [terminalLines]);
 
+  const appendOutput = (lines: TerminalLine[]) => {
+    setTerminalLines((prev) => [...prev, ...lines, { text: '', type: 'output' }]);
+  };
+
   const handleCommandSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isExecuting) return;
     const cleanCmd = inputVal.trim();
     if (!cleanCmd) return;
 
-    // Add input to logs
-    setTerminalLines(prev => [...prev, { text: `C:\\Users\\RedMonitor>${cleanCmd}`, type: 'input' }]);
-    
-    // Add to history
-    setHistory(prev => [cleanCmd, ...prev.filter(c => c !== cleanCmd)].slice(0, 50));
+    setTerminalLines((prev) => [
+      ...prev,
+      { text: `RedMonitor@${subnetBase}> ${cleanCmd}`, type: 'input' }
+    ]);
+    setHistory((prev) => [cleanCmd, ...prev.filter((c) => c !== cleanCmd)].slice(0, 50));
     setHistoryIndex(-1);
     setInputVal('');
 
-    // Process command
-    setTimeout(() => {
-      processCommand(cleanCmd);
-    }, 100);
+    void processCommand(cleanCmd);
   };
 
   const selectCommand = (cmd: string) => {
@@ -115,398 +172,571 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
     }, 50);
   };
 
-  const processCommand = (cmdText: string) => {
-    const parts = cmdText.split(' ').filter(p => p.length > 0);
-    const baseCmd = parts[0].toLowerCase();
-    const arg1 = parts[1] ? parts[1] : '';
-    const arg2 = parts[2] ? parts[2] : '';
+  const fetchJsonWithAuth = async (url: string, options?: RequestInit) => {
+    const res = await apiFetch(url, options);
+    let data: any = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      throw new Error(data?.error || `Error HTTP ${res.status} al ejecutar diagnóstico.`);
+    }
+    return data;
+  };
 
-    let outputs: Array<{ text: string; type: 'output' | 'error' | 'success' | 'info' }> = [];
+  const processCommand = async (cmdText: string) => {
+    const parts = cmdText.split(/\s+/).filter((p) => p.length > 0);
+    const baseCmd = (parts[0] || '').toLowerCase();
+    const args = parts.slice(1);
+    const arg1 = args[0] || '';
 
-    // Local details helper
-    const localIP = `${subnetSegment}.55`;
-    const localMAC = 'A4:1F:72:C8:E9:10';
-    const activeHosts = devices.filter(d => d.estado === 'OK' || d.estado === 'Advertencia');
-
-    switch (baseCmd) {
-      case 'cls':
-      case 'clear':
-        setTerminalLines([]);
-        return;
-
-      case 'help':
-        outputs = [
-          { text: '--- COMANDOS DE RED SOPORTADOS POR LA CONSOLA ---', type: 'info' },
-          { text: '  ipconfig [/all]     - Muestra configuración IP del host de monitoreo local.', type: 'output' },
-          { text: '  ping <IP/Host>      - Prueba conectividad y latencia de un host específico.', type: 'output' },
-          { text: '  arp -a              - Lista la tabla ARP de resolución IP-MAC activa.', type: 'output' },
-          { text: '  nmap -sP <Subred>   - Escanea el rango para listar hosts activos con pings.', type: 'output' },
-          { text: '  tracert <IP/Host>   - Traza la ruta de saltos de red al destino.', type: 'output' },
-          { text: '  nslookup <Host>     - Consulta servidores DNS para resolver un nombre.', type: 'output' },
-          { text: '  netstat -an         - Muestra sockets, puertos en escucha y conexiones TCP/UDP.', type: 'output' },
-          { text: '  route print         - Muestra la tabla de enrutamiento IP local.', type: 'output' },
-          { text: '  cls / clear         - Limpia todo el contenido de la pantalla.', type: 'output' },
-          { text: '  help                - Muestra esta pantalla de ayuda.', type: 'output' },
-          { text: '------------------------------------------------', type: 'info' },
-          { text: 'Tip: Puedes hacer clic en cualquiera de los comandos sugeridos en el panel lateral.', type: 'success' }
-        ];
-        break;
-
-      case 'ipconfig':
-        const showAll = arg1.toLowerCase() === '/all';
-        outputs = [
-          { text: '', type: 'output' },
-          { text: 'Configuración IP de Windows', type: 'info' },
-          { text: '', type: 'output' },
-          { text: 'Adaptador de Ethernet Local Connection:', type: 'info' },
-          { text: '   Sufijo DNS específico de la conexión. . : lan.local', type: 'output' },
-        ];
-
-        if (showAll) {
-          outputs.push(
-            { text: `   Descripción . . . . . . . . . . . . . . : Intel(R) Ethernet Controller I225-V`, type: 'output' },
-            { text: `   Dirección física (MAC) . . . . . . . . . : ${localMAC}`, type: 'output' },
-            { text: `   DHCP habilitado . . . . . . . . . . . . : Sí`, type: 'output' },
-            { text: `   Configuración automática habilitada . . : Sí`, type: 'output' }
-          );
-        }
-
-        outputs.push(
-          { text: `   Dirección IPv4. . . . . . . . . . . . . : ${localIP}(Principal)`, type: 'success' },
-          { text: '   Máscara de subred . . . . . . . . . . . : 255.255.255.0', type: 'output' },
-          { text: `   Puerta de enlace predeterminada . . . . : ${subnetSegment}.1`, type: 'success' }
-        );
-
-        if (showAll) {
-          outputs.push(
-            { text: `   Servidor DHCP . . . . . . . . . . . . . : ${subnetSegment}.1`, type: 'output' },
-            { text: '   Servidores DNS. . . . . . . . . . . . . : 1.1.1.1', type: 'output' },
-            { text: '                                             8.8.8.8', type: 'output' },
-            { text: '   NetBIOS sobre TCP/IP. . . . . . . . . . : Habilitado', type: 'output' }
-          );
-        }
-        break;
-
-      case 'ifconfig':
-        outputs = [
-          { text: 'eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500', type: 'info' },
-          { text: `        inet ${localIP}  netmask 255.255.255.0  broadcast ${subnetSegment}.255`, type: 'success' },
-          { text: `        ether ${localMAC.toLowerCase()}  txqueuelen 1000  (Ethernet)`, type: 'output' },
-          { text: '        RX packets 45102  bytes 68904532 (68.9 MB)', type: 'output' },
-          { text: '        RX errors 0  dropped 0  overruns 0  frame 0', type: 'output' },
-          { text: '        TX packets 32912  bytes 48102391 (48.1 MB)', type: 'output' },
-          { text: '        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0', type: 'output' },
-          { text: '', type: 'output' },
-          { text: 'lo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536', type: 'info' },
-          { text: '        inet 127.0.0.1  netmask 255.0.0.0', type: 'output' },
-          { text: '        loop  txqueuelen 1000  (Local Loopback)', type: 'output' }
-        ];
-        break;
-
-      case 'ping':
-        if (!arg1) {
-          outputs = [
-            { text: 'Uso: ping <dirección_IP o nombre_de_host>', type: 'error' },
-            { text: 'Ejemplo: ping 192.168.1.1', type: 'info' }
-          ];
-          break;
-        }
-
-        const target = arg1.trim();
-        // Check if target matches any simulated device or external
-        let deviceFound = devices.find(d => d.ip === target || d.host.toLowerCase() === target.toLowerCase());
-
-        // Standard host mockings
-        const isExternal = target.includes('.') && !target.startsWith(subnetSegment);
-        const isLocalhost = target === '127.0.0.1' || target.toLowerCase() === 'localhost';
-
-        outputs.push({ text: `Haciendo ping a ${target} con 32 bytes de datos:`, type: 'info' });
-
-        if (isLocalhost) {
-          outputs.push(
-            { text: 'Respuesta desde 127.0.0.1: bytes=32 tiempo<1ms TTL=128', type: 'success' },
-            { text: 'Respuesta desde 127.0.0.1: bytes=32 tiempo<1ms TTL=128', type: 'success' },
-            { text: 'Respuesta desde 127.0.0.1: bytes=32 tiempo<1ms TTL=128', type: 'success' },
-            { text: 'Respuesta desde 127.0.0.1: bytes=32 tiempo<1ms TTL=128', type: 'success' },
-            { text: '', type: 'output' },
-            { text: 'Estadísticas de ping para 127.0.0.1:', type: 'info' },
-            { text: '    Paquetes: enviados = 4, recibidos = 4, perdidos = 0 (0% de pérdida),', type: 'output' },
-            { text: 'Tiempos aproximados de ida y vuelta en milisegundos:', type: 'info' },
-            { text: '    Mínimo = 0ms, Máximo = 0ms, Media = 0ms', type: 'success' }
-          );
-        } else if (isExternal) {
-          const lat = Math.floor(12 + Math.random() * 15);
-          outputs.push(
-            { text: `Respuesta desde 8.8.8.8: bytes=32 tiempo=${lat}ms TTL=54`, type: 'success' },
-            { text: `Respuesta desde 8.8.8.8: bytes=32 tiempo=${lat + 2}ms TTL=54`, type: 'success' },
-            { text: `Respuesta desde 8.8.8.8: bytes=32 tiempo=${lat - 1}ms TTL=54`, type: 'success' },
-            { text: `Respuesta desde 8.8.8.8: bytes=32 tiempo=${lat + 1}ms TTL=54`, type: 'success' },
-            { text: '', type: 'output' },
-            { text: `Estadísticas de ping para ${target}:`, type: 'info' },
-            { text: '    Paquetes: enviados = 4, recibidos = 4, perdidos = 0 (0% de pérdida),', type: 'output' },
-            { text: 'Tiempos aproximados de ida y vuelta en milisegundos:', type: 'info' },
-            { text: `    Mínimo = ${lat - 1}ms, Máximo = ${lat + 2}ms, Media = ${lat}ms`, type: 'success' }
-          );
-        } else if (deviceFound) {
-          if (deviceFound.estado === 'Caído' || deviceFound.ping === null) {
-            outputs.push(
-              { text: 'Tiempo de espera agotado para esta solicitud.', type: 'error' },
-              { text: 'Tiempo de espera agotado para esta solicitud.', type: 'error' },
-              { text: 'Tiempo de espera agotado para esta solicitud.', type: 'error' },
-              { text: 'Tiempo de espera agotado para esta solicitud.', type: 'error' },
-              { text: '', type: 'output' },
-              { text: `Estadísticas de ping para ${deviceFound.ip} (${deviceFound.host}):`, type: 'info' },
-              { text: '    Paquetes: enviados = 4, recibidos = 0, perdidos = 4 (100% de pérdida),', type: 'error' }
-            );
-          } else {
-            const p = deviceFound.ping;
-            outputs.push(
-              { text: `Respuesta desde ${deviceFound.ip}: bytes=32 tiempo=${p}ms TTL=64`, type: 'success' },
-              { text: `Respuesta desde ${deviceFound.ip}: bytes=32 tiempo=${Math.max(1, p + Math.floor(Math.random() * 4 - 2))}ms TTL=64`, type: 'success' },
-              { text: `Respuesta desde ${deviceFound.ip}: bytes=32 tiempo=${Math.max(1, p + Math.floor(Math.random() * 4 - 2))}ms TTL=64`, type: 'success' },
-              { text: `Respuesta desde ${deviceFound.ip}: bytes=32 tiempo=${Math.max(1, p + Math.floor(Math.random() * 4 - 2))}ms TTL=64`, type: 'success' },
-              { text: '', type: 'output' },
-              { text: `Estadísticas de ping para ${deviceFound.ip}:`, type: 'info' },
-              { text: '    Paquetes: enviados = 4, recibidos = 4, perdidos = 0 (0% de pérdida),', type: 'output' },
-              { text: 'Tiempos aproximados de ida y vuelta en milisegundos:', type: 'info' },
-              { text: `    Mínimo = ${Math.max(1, p - 2)}ms, Máximo = ${p + 2}ms, Media = ${p}ms`, type: 'success' }
-            );
-          }
-        } else {
-          // If IP format is correct but not in network
-          if (/^192\.168\.\d+\.\d+$/.test(target)) {
-            outputs.push(
-              { text: 'Tiempo de espera agotado para esta solicitud.', type: 'error' },
-              { text: 'Tiempo de espera agotado para esta solicitud.', type: 'error' },
-              { text: 'Host de destino inaccesible.', type: 'error' },
-              { text: 'Tiempo de espera agotado para esta solicitud.', type: 'error' },
-              { text: '', type: 'output' },
-              { text: `Estadísticas de ping para ${target}:`, type: 'info' },
-              { text: '    Paquetes: enviados = 4, recibidos = 0, perdidos = 4 (100% de pérdida),', type: 'error' }
-            );
-          } else {
-            outputs.push(
-              { text: `La solicitud de ping no pudo encontrar el host ${target}.`, type: 'error' },
-              { text: 'Compruebe el nombre y vuelva a intentarlo.', type: 'error' }
-            );
-          }
-        }
-        break;
-
-      case 'arp':
-        if (arg1 !== '-a') {
-          outputs = [
-            { text: 'Sintaxis incorrecta. Use "arp -a" para listar la caché de la subred.', type: 'error' }
-          ];
-          break;
-        }
-
-        outputs = [
-          { text: '', type: 'output' },
-          { text: `Interfaz: ${localIP} --- 0x10`, type: 'info' },
-          { text: '  Dirección de Internet  Dirección física      Tipo', type: 'info' },
-        ];
-
-        // Fill with active hosts
-        activeHosts.forEach(host => {
-          if (host.ip !== localIP) {
-            const paddingIP = host.ip.padEnd(23, ' ');
-            const paddingMAC = host.mac.toLowerCase().padEnd(20, ' ');
-            outputs.push({
-              text: `  ${paddingIP}${paddingMAC}dinámico`,
-              type: 'success'
-            });
-          }
-        });
-
-        // Add broad/multicast standards
-        outputs.push(
-          { text: `  ${subnetSegment}.255`.padEnd(25, ' ') + 'ff-ff-ff-ff-ff-ff    estático', type: 'output' },
-          { text: '  224.0.0.22             01-00-5e-00-00-16    estático', type: 'output' },
-          { text: '  239.255.255.250        01-00-5e-7f-ff-fa    estático', type: 'output' }
-        );
-        break;
-
-      case 'nmap':
-        if (!arg1 || (!arg2 && arg1 !== '-sP')) {
-          outputs = [
-            { text: 'Uso correcto: nmap -sP <rango_de_red>', type: 'error' },
-            { text: `Ejemplo: nmap -sP ${subnetSegment}.0/24`, type: 'info' }
-          ];
-          break;
-        }
-
-        const scanSubnet = arg2 || arg1;
-        outputs = [
-          { text: `Starting Nmap 7.92 ( https://nmap.org ) at ${new Date().toLocaleString()}`, type: 'info' },
-          { text: `Nmap scan report for network segment (${scanSubnet}):`, type: 'info' },
-          { text: '', type: 'output' }
-        ];
-
-        let countFound = 0;
-        devices.forEach(d => {
-          if (d.estado !== 'Caído' && d.estado !== 'No_Escaneado') {
-            countFound++;
-            const lat = d.ping || 1;
-            outputs.push({
-              text: `Nmap scan report for ${d.host} (${d.ip})`,
-              type: 'success'
-            });
-            outputs.push({
-              text: `Host is up (0.0${lat}s latency). MAC Address: ${d.mac} (${d.vendor || 'Dispositivo Genérico'})`,
-              type: 'output'
-            });
-            outputs.push({ text: '', type: 'output' });
-          }
-        });
-
-        outputs.push({
-          text: `Nmap done: 256 IP addresses (254 hosts) scanned. ${countFound} hosts up.`,
-          type: 'success'
-        });
-        break;
-
-      case 'tracert':
-      case 'traceroute':
-        if (!arg1) {
-          outputs = [
-            { text: 'Uso: tracert <IP_destino_o_Dominio>', type: 'error' },
-            { text: 'Ejemplo: tracert google.com', type: 'info' }
-          ];
-          break;
-        }
-
-        const dest = arg1;
-        const gatewayIP = `${subnetSegment}.1`;
-        outputs = [
-          { text: '', type: 'output' },
-          { text: `Traza a la dirección ${dest} sobre un máximo de 30 saltos:`, type: 'info' },
-          { text: '', type: 'output' },
-          { text: `  1    <1 ms    <1 ms    <1 ms  [Puerta de Enlace] [${gatewayIP}]`, type: 'success' }
-        ];
-
-        if (dest.includes('google') || dest === '8.8.8.8') {
-          outputs.push(
-            { text: '  2     8 ms     7 ms     7 ms  10.0.0.1 [Carrier Router]', type: 'output' },
-            { text: '  3    11 ms    10 ms    10 ms  190.150.1.25 [CO Edge IP]', type: 'output' },
-            { text: '  4    14 ms    13 ms    13 ms  142.250.230.12 [Google Edge POP]', type: 'output' },
-            { text: `  5    14 ms    13 ms    14 ms  google.com [142.250.191.46]`, type: 'success' },
-            { text: '', type: 'output' },
-            { text: 'Traza completa.', type: 'info' }
-          );
-        } else {
-          // If it is in LAN
-          const lanDevice = devices.find(d => d.ip === dest || d.host.toLowerCase() === dest.toLowerCase());
-          if (lanDevice) {
-            if (lanDevice.estado === 'Caído') {
-              outputs.push(
-                { text: '  2     *        *        *     Tiempo de espera agotado.', type: 'error' },
-                { text: '  3     *        *        *     Tiempo de espera agotado.', type: 'error' }
-              );
-            } else {
-              outputs.push(
-                { text: `  2     1 ms     1 ms     1 ms  ${lanDevice.host} [${lanDevice.ip}]`, type: 'success' },
-                { text: '', type: 'output' },
-                { text: 'Traza completa.', type: 'info' }
-              );
-            }
-          } else {
-            outputs.push(
-              { text: '  2    12 ms    13 ms    11 ms  10.0.0.1', type: 'output' },
-              { text: '  3     *        *        *     Tiempo de espera agotado.', type: 'error' },
-              { text: '  4     *        *        *     Tiempo de espera agotado.', type: 'error' }
-            );
-          }
-        }
-        break;
-
-      case 'nslookup':
-        if (!arg1) {
-          outputs = [
-            { text: 'Uso: nslookup <nombre_de_dominio>', type: 'error' },
-            { text: 'Ejemplo: nslookup google.com', type: 'info' }
-          ];
-          break;
-        }
-
-        const domain = arg1.toLowerCase();
-        outputs = [
-          { text: `Servidor:  Unlnown`, type: 'output' },
-          { text: `Address:   ${subnetSegment}.1`, type: 'output' },
-          { text: '', type: 'output' },
-          { text: `Respuesta no autoritativa para ${domain}:`, type: 'info' }
-        ];
-
-        if (domain.includes('google')) {
-          outputs.push(
-            { text: 'Nombre:    google.com', type: 'success' },
-            { text: 'Addresses: 142.250.191.46', type: 'success' },
-            { text: '          2607:f8b0:4005:805::200e', type: 'output' }
-          );
-        } else if (domain.includes('facebook')) {
-          outputs.push(
-            { text: 'Nombre:    facebook.com', type: 'success' },
-            { text: 'Addresses: 157.240.22.35', type: 'success' }
-          );
-        } else {
-          outputs.push(
-            { text: `Nombre:    ${domain}`, type: 'success' },
-            { text: `Address:   198.51.100.${Math.floor(1 + Math.random() * 250)}`, type: 'success' }
-          );
-        }
-        break;
-
-      case 'netstat':
-        outputs = [
-          { text: '', type: 'output' },
-          { text: 'Conexiones activas', type: 'info' },
-          { text: '', type: 'output' },
-          { text: '  Proto  Dirección local        Dirección externa      Estado', type: 'info' },
-          { text: `  TCP    ${localIP}:135`.padEnd(25, ' ') + `0.0.0.0:0`.padEnd(23, ' ') + 'LISTENING', type: 'output' },
-          { text: `  TCP    ${localIP}:445`.padEnd(25, ' ') + `0.0.0.0:0`.padEnd(23, ' ') + 'LISTENING', type: 'output' },
-          { text: `  TCP    ${localIP}:49664`.padEnd(25, ' ') + `${subnetSegment}.1:443`.padEnd(23, ' ') + 'ESTABLISHED', type: 'success' },
-          { text: `  TCP    ${localIP}:51023`.padEnd(25, ' ') + `142.250.191.46:443`.padEnd(23, ' ') + 'ESTABLISHED', type: 'success' },
-          { text: `  TCP    ${localIP}:51025`.padEnd(25, ' ') + `1.1.1.1:53`.padEnd(23, ' ') + 'TIME_WAIT', type: 'output' },
-          { text: `  UDP    ${localIP}:5353`.padEnd(25, ' ') + `*:*`.padEnd(23, ' ') + '', type: 'output' }
-        ];
-        break;
-
-      case 'route':
-        if (arg1 !== 'print') {
-          outputs = [
-            { text: 'Sintaxis no admitida en esta emulación. Use: "route print"', type: 'error' }
-          ];
-          break;
-        }
-
-      case 'route_print_fallback': // fallback to combine with above case
-        outputs = [
-          { text: '===========================================================================', type: 'info' },
-          { text: 'Lista de interfaces:', type: 'info' },
-          { text: ` 10...00 1a 4b d3 f8 c9 ......Intel(R) Ethernet Controller I225-V`, type: 'output' },
-          { text: '===========================================================================', type: 'info' },
-          { text: 'Rutas activas (IPv4):', type: 'info' },
-          { text: '  Destino de red       Máscara          Puerta enlace      Interfaz    Métrica', type: 'info' },
-          { text: `          0.0.0.0          0.0.0.0      ${subnetSegment}.1      ${localIP}     25`, type: 'success' },
-          { text: `        127.0.0.0        255.0.0.0        En enlace         127.0.0.1    331`, type: 'output' },
-          { text: `      ${subnetSegment}.0    255.255.255.0        En enlace         ${localIP}    281`, type: 'success' },
-          { text: `    ${localIP}  255.255.255.255        En enlace         ${localIP}    281`, type: 'success' },
-          { text: '        224.0.0.0        240.0.0.0        En enlace         127.0.0.1    331', type: 'output' },
-          { text: '  255.255.255.255  255.255.255.255        En enlace         127.0.0.1    331', type: 'output' },
-          { text: '===========================================================================', type: 'info' }
-        ];
-        break;
-
-      default:
-        outputs = [
-          { text: `"${baseCmd}" no se reconoce como un comando interno o externo,`, type: 'error' },
-          { text: 'programa o archivo por lotes ejecutable.', type: 'error' },
-          { text: 'Escribe "help" para ver la lista de comandos físicos integrados.', type: 'info' }
-        ];
-        break;
+    if (baseCmd === 'cls' || baseCmd === 'clear') {
+      setTerminalLines([]);
+      return;
     }
 
-    setTerminalLines(prev => [...prev, ...outputs, { text: '', type: 'output' }]);
+    if (baseCmd === 'help') {
+      appendOutput([
+        { text: '--- COMANDOS REALES SOPORTADOS POR REDMONITOR CMD ---', type: 'info' },
+        { text: '  ipconfig [/all] | ifconfig  - Interfaces IPv4 reales, MAC, gateway y DNS del host.', type: 'output' },
+        { text: '  ping <IP/Host> [-n N]       - Sonda ICMP real (muestra TTL, pérdidas y latencia).', type: 'output' },
+        { text: '  nslookup <Host/IP>          - Resolución DNS real (A, AAAA, CNAME, PTR).', type: 'output' },
+        { text: '  tracert <Host/IP>           - Traza real de saltos hacia el destino.', type: 'output' },
+        { text: '  arp -a                      - Tabla ARP real del kernel + caché activa LAN.', type: 'output' },
+        { text: '  nmap -sP <Subred_CIDR>      - Descubrimiento real de hosts activos en la subred.', type: 'output' },
+        { text: '  nmap <IP/Host>              - Escaneo TCP real de puertos abiertos y banners.', type: 'output' },
+        { text: '  netstat -an | ss            - Sockets TCP/UDP reales en escucha/conexión.', type: 'output' },
+        { text: '  route print                 - Tabla real de enrutamiento IPv4 del sistema.', type: 'output' },
+        { text: '  cls / clear                 - Limpia la consola.', type: 'output' },
+        { text: '-------------------------------------------------------', type: 'info' }
+      ]);
+      return;
+    }
+
+    setIsExecuting(true);
+    try {
+      switch (baseCmd) {
+        case 'ipconfig':
+        case 'ifconfig': {
+          const data = await fetchJsonWithAuth('/api/tools/sysinfo?cmd=ipconfig');
+          const info = data.data;
+          const showAll = baseCmd === 'ipconfig' && args.some((a) => a.toLowerCase() === '/all');
+          const outputs: TerminalLine[] = [];
+
+          if (baseCmd === 'ifconfig') {
+            outputs.push({
+              text: `Host del Sistema: ${info.hostname} (${info.platform})`,
+              type: 'info'
+            });
+            for (const iface of info.interfaces || []) {
+              outputs.push(
+                {
+                  text: `${iface.name}: ${iface.internal ? 'LOOPBACK' : 'UP,RUNNING,BROADCAST'}`,
+                  type: iface.internal ? 'output' : 'info'
+                },
+                {
+                  text: `        inet ${iface.ipv4}  netmask ${iface.netmask}  cidr ${iface.cidr}`,
+                  type: iface.internal ? 'output' : 'success'
+                },
+                {
+                  text: `        ether ${String(iface.mac || '00:00:00:00:00:00').toLowerCase()}  gateway ${iface.gateway || '—'}`,
+                  type: 'output'
+                }
+              );
+            }
+            outputs.push({
+              text: `DNS activos: ${(info.dnsServers || []).join(', ') || 'No reportados'}`,
+              type: 'info'
+            });
+          } else {
+            outputs.push(
+              { text: `Configuración IP Real del Host (${info.hostname} / ${info.platform})`, type: 'info' },
+              { text: '', type: 'output' }
+            );
+            const list = (info.interfaces || []).filter((i: any) => showAll || !i.internal);
+            for (const iface of list) {
+              outputs.push({ text: `Adaptador: ${iface.name}`, type: 'info' });
+              if (showAll) {
+                outputs.push({ text: `   Dirección física (MAC) . . . . . . . : ${iface.mac}`, type: 'output' });
+                outputs.push({ text: `   CIDR . . . . . . . . . . . . . . . . : ${iface.cidr}`, type: 'output' });
+              }
+              outputs.push(
+                { text: `   Dirección IPv4 . . . . . . . . . . . : ${iface.ipv4}`, type: 'success' },
+                { text: `   Máscara de subred . . . . . . . . . . : ${iface.netmask}`, type: 'output' },
+                {
+                  text: `   Puerta de enlace predeterminada . . . : ${iface.gateway || 'Sin gateway'}`,
+                  type: iface.gateway ? 'success' : 'output'
+                }
+              );
+              if (showAll) {
+                outputs.push({
+                  text: `   Servidores DNS configurados . . . . . : ${(info.dnsServers || []).join(', ') || 'No disponibles'}`,
+                  type: 'output'
+                });
+              }
+              outputs.push({ text: '', type: 'output' });
+            }
+          }
+
+          appendOutput(outputs);
+          break;
+        }
+
+        case 'ping': {
+          let target = '';
+          let count = 4;
+          let size = 32;
+
+          for (let i = 0; i < args.length; i++) {
+            const token = args[i];
+            if ((token === '-n' || token === '-c') && args[i + 1]) {
+              count = Math.min(10, Math.max(1, parseInt(args[i + 1], 10) || 4));
+              i++;
+            } else if ((token === '-l' || token === '-s') && args[i + 1]) {
+              size = Math.min(1472, Math.max(32, parseInt(args[i + 1], 10) || 32));
+              i++;
+            } else if (!token.startsWith('-') && !target) {
+              target = token;
+            }
+          }
+
+          if (!target) {
+            appendOutput([
+              { text: 'Uso: ping <IP_o_Host> [-n cantidad] [-l bytes]', type: 'error' },
+              { text: `Ejemplo: ping ${subnetBase}.1`, type: 'info' }
+            ]);
+            break;
+          }
+
+          const res = await fetchJsonWithAuth('/api/tools/ping', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ip: target, count, size })
+          });
+
+          const outputs: TerminalLine[] = [
+            {
+              text: `Haciendo ping a ${target}${res.resolvedIp && res.resolvedIp !== target ? ` [${res.resolvedIp}]` : ''} con ${res.packetSize || size} bytes de datos:`,
+              type: 'info'
+            }
+          ];
+
+          const packetList = Array.isArray(res.packetResults) ? res.packetResults : [];
+          for (const pkt of packetList) {
+            if (pkt.reachable) {
+              const pktIp = pkt.resolvedIp || res.resolvedIp || target;
+              const ttlSuffix = pkt.ttl ? ` TTL=${pkt.ttl}` : '';
+              outputs.push({
+                text: `Respuesta desde ${pktIp}: bytes=${res.packetSize || size} tiempo=${pkt.latencyMs}ms${ttlSuffix}`,
+                type: 'success'
+              });
+            } else {
+              outputs.push({
+                text: 'Tiempo de espera agotado para esta solicitud (sin respuesta ICMP).',
+                type: 'error'
+              });
+            }
+          }
+
+          outputs.push(
+            { text: '', type: 'output' },
+            { text: `Estadísticas de ping para ${res.resolvedIp || target}:`, type: 'info' },
+            {
+              text: `    Paquetes: enviados = ${res.packetsSent}, recibidos = ${res.packetsReceived}, perdidos = ${res.packetsSent - res.packetsReceived} (${res.packetLossPercent}% de pérdida),`,
+              type: res.packetLossPercent === 100 ? 'error' : 'output'
+            }
+          );
+
+          if (res.reachable && res.minPing !== null) {
+            outputs.push(
+              { text: 'Tiempos aproximados de ida y vuelta en milisegundos:', type: 'info' },
+              {
+                text: `    Mínimo = ${res.minPing}ms, Máximo = ${res.maxPing}ms, Media = ${res.avgPing}ms (Jitter = ${res.jitter ?? 0}ms)`,
+                type: 'success'
+              }
+            );
+          }
+
+          appendOutput(outputs);
+          break;
+        }
+
+        case 'nslookup': {
+          const target = args.find((a) => !a.startsWith('-')) || '';
+          if (!target) {
+            appendOutput([
+              { text: 'Uso: nslookup <nombre_de_dominio_o_IP>', type: 'error' },
+              { text: 'Ejemplo: nslookup google.com', type: 'info' }
+            ]);
+            break;
+          }
+
+          const res = await fetchJsonWithAuth('/api/tools/nslookup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target })
+          });
+
+          const servers = Array.isArray(res.dnsServers) && res.dnsServers.length > 0 ? res.dnsServers : ['Resolver local del SO'];
+          const outputs: TerminalLine[] = [
+            { text: `Servidor DNS: ${servers[0]}`, type: 'info' },
+            { text: `Lista de resolvers: ${servers.join(', ')}`, type: 'output' },
+            { text: '', type: 'output' }
+          ];
+
+          if (res.error && (!res.ipv4?.length && !res.ipv6?.length && !res.ptr?.length && !res.cnames?.length)) {
+            outputs.push({ text: `*** ${res.error}`, type: 'error' });
+          } else {
+            outputs.push({ text: `Respuesta DNS real para ${res.target}:`, type: 'info' });
+            if (Array.isArray(res.ptr) && res.ptr.length > 0) {
+              res.ptr.forEach((p: string) => outputs.push({ text: `  PTR (Nombre): ${p}`, type: 'success' }));
+            }
+            if (Array.isArray(res.cnames) && res.cnames.length > 0) {
+              res.cnames.forEach((c: string) => outputs.push({ text: `  CNAME Alias:  ${c}`, type: 'output' }));
+            }
+            if (Array.isArray(res.ipv4) && res.ipv4.length > 0) {
+              res.ipv4.forEach((ip: string) => outputs.push({ text: `  Address (IPv4): ${ip}`, type: 'success' }));
+            }
+            if (Array.isArray(res.ipv6) && res.ipv6.length > 0) {
+              res.ipv6.forEach((ip6: string) => outputs.push({ text: `  Address (IPv6): ${ip6}`, type: 'output' }));
+            }
+            if (res.error) {
+              outputs.push({ text: `  Aviso: ${res.error}`, type: 'error' });
+            }
+          }
+
+          appendOutput(outputs);
+          break;
+        }
+
+        case 'tracert':
+        case 'traceroute': {
+          const target = args.find((a) => !a.startsWith('-')) || '';
+          if (!target) {
+            appendOutput([
+              { text: 'Uso: tracert <IP_o_Dominio>', type: 'error' },
+              { text: 'Ejemplo: tracert 8.8.8.8', type: 'info' }
+            ]);
+            break;
+          }
+
+          const res = await fetchJsonWithAuth('/api/tools/tracert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target, maxHops: 12 })
+          });
+
+          const outputs: TerminalLine[] = [
+            {
+              text: `Traza real hacia ${res.target}${res.resolvedIp ? ` [${res.resolvedIp}]` : ''} (método: ${res.method}):`,
+              type: 'info'
+            },
+            { text: '', type: 'output' }
+          ];
+
+          if (res.error && (!res.hops || res.hops.length === 0)) {
+            outputs.push({ text: res.error, type: 'error' });
+          } else {
+            for (const hop of res.hops || []) {
+              const hopStr = String(hop.hop).padStart(3, ' ');
+              if (hop.timedOut || !hop.ip) {
+                outputs.push({
+                  text: `${hopStr}     *        *        *     Tiempo de espera agotado / ICMP filtrado.`,
+                  type: 'error'
+                });
+              } else {
+                const rttText = hop.rttMs !== null ? `${String(hop.rttMs).padStart(4, ' ')} ms` : '   — ms';
+                outputs.push({
+                  text: `${hopStr}   ${rttText}    ${hop.ip}`,
+                  type: hop.ip === res.resolvedIp ? 'success' : 'output'
+                });
+              }
+            }
+            outputs.push(
+              { text: '', type: 'output' },
+              {
+                text: res.completed
+                  ? 'Traza completa hasta el destino.'
+                  : 'Traza finalizada (algunos saltos intermedios o firewalls bloquean ICMP TTL Exceeded).',
+                type: res.completed ? 'success' : 'info'
+              }
+            );
+          }
+
+          appendOutput(outputs);
+          break;
+        }
+
+        case 'arp':
+        case 'ip': {
+          if (baseCmd === 'ip' && arg1 === 'route') {
+            const routeData = await fetchJsonWithAuth('/api/tools/sysinfo?cmd=route');
+            const rows = routeData.data || [];
+            const outputs: TerminalLine[] = [
+              { text: 'Tabla de enrutamiento IPv4 real del kernel:', type: 'info' }
+            ];
+            for (const r of rows) {
+              outputs.push({
+                text: `  ${r.raw || `${r.destination} via ${r.gateway} dev ${r.iface} metric ${r.metric}`}`,
+                type: r.destination === 'default' || r.destination.startsWith('0.0.0.0') ? 'success' : 'output'
+              });
+            }
+            appendOutput(outputs);
+            break;
+          }
+
+          if (baseCmd === 'arp' && arg1 && arg1 !== '-a') {
+            appendOutput([
+              { text: 'Uso soportado: "arp -a" para consultar la tabla ARP del sistema.', type: 'error' }
+            ]);
+            break;
+          }
+
+          const data = await fetchJsonWithAuth('/api/tools/sysinfo?cmd=arp');
+          const entries = Array.isArray(data.data) ? data.data : [];
+          const outputs: TerminalLine[] = [
+            { text: 'Tabla ARP / Neighbor Cache real del Sistema Operativo:', type: 'info' },
+            { text: '  Dirección IP        Dirección MAC       Interfaz     Estado', type: 'info' }
+          ];
+
+          if (entries.length === 0) {
+            outputs.push({
+              text: '  (El kernel no reporta vecinos ARP en este momento o el entorno está aislado)',
+              type: 'output'
+            });
+          } else {
+            for (const entry of entries) {
+              outputs.push({
+                text: `  ${String(entry.ip).padEnd(20, ' ')}${String(entry.mac).padEnd(18, ' ')}${String(entry.iface).padEnd(13, ' ')}${entry.state}`,
+                type: 'success'
+              });
+            }
+          }
+
+          const verifiedScanHosts = devices.filter(
+            (d) =>
+              d.estado !== 'Caído' &&
+              d.estado !== 'No_Escaneado' &&
+              d.mac &&
+              d.mac !== '—' &&
+              !entries.some((e: any) => e.ip === d.ip)
+          );
+
+          if (verifiedScanHosts.length > 0) {
+            outputs.push(
+              { text: '', type: 'output' },
+              {
+                text: 'Hosts activos detectados por el inventario/sonda RedMonitor (fuera del caché local del kernel):',
+                type: 'info'
+              }
+            );
+            for (const d of verifiedScanHosts) {
+              outputs.push({
+                text: `  ${d.ip.padEnd(20, ' ')}${d.mac.toUpperCase().padEnd(18, ' ')}${d.host || d.vendor || 'LAN'}`,
+                type: 'output'
+              });
+            }
+          }
+
+          appendOutput(outputs);
+          break;
+        }
+
+        case 'netstat':
+        case 'ss': {
+          const data = await fetchJsonWithAuth('/api/tools/sysinfo?cmd=netstat');
+          const sockets = Array.isArray(data.data) ? data.data : [];
+          const outputs: TerminalLine[] = [
+            { text: 'Sockets y Conexiones TCP/UDP reales del Sistema:', type: 'info' },
+            { text: '  Proto   Estado         Dirección Local            Dirección Remota', type: 'info' }
+          ];
+
+          if (sockets.length === 0) {
+            outputs.push({ text: '  No se detectaron sockets activos.', type: 'output' });
+          } else {
+            for (const s of sockets) {
+              outputs.push({
+                text: `  ${String(s.proto).padEnd(8, ' ')}${String(s.state).padEnd(15, ' ')}${String(s.local).padEnd(27, ' ')}${s.remote}`,
+                type: s.state === 'ESTAB' || s.state === 'ESTABLISHED' ? 'success' : 'output'
+              });
+            }
+          }
+
+          appendOutput(outputs);
+          break;
+        }
+
+        case 'route': {
+          if (arg1 && arg1.toLowerCase() !== 'print') {
+            appendOutput([
+              { text: 'Sintaxis no soportada. Use "route print".', type: 'error' }
+            ]);
+            break;
+          }
+
+          const data = await fetchJsonWithAuth('/api/tools/sysinfo?cmd=route');
+          const rows = Array.isArray(data.data) ? data.data : [];
+          const outputs: TerminalLine[] = [
+            { text: '===========================================================================', type: 'info' },
+            { text: 'Rutas IPv4 activas reales del Sistema Operativo:', type: 'info' },
+            { text: '  Destino                 Puerta de enlace       Interfaz       Métrica', type: 'info' }
+          ];
+
+          if (rows.length === 0) {
+            outputs.push({ text: '  No se reportaron rutas IPv4.', type: 'output' });
+          } else {
+            for (const r of rows) {
+              outputs.push({
+                text: `  ${String(r.destination).padEnd(24, ' ')}${String(r.gateway).padEnd(23, ' ')}${String(r.iface).padEnd(15, ' ')}${r.metric}`,
+                type: r.destination === 'default' || r.destination.startsWith('0.0.0.0') ? 'success' : 'output'
+              });
+            }
+          }
+          outputs.push({
+            text: '===========================================================================',
+            type: 'info'
+          });
+          appendOutput(outputs);
+          break;
+        }
+
+        case 'nmap': {
+          const isSubnetSweepFlag = args.some((a) => a === '-sP' || a === '-sn');
+          const rawTarget = args.find((a) => !a.startsWith('-')) || '';
+
+          if (!rawTarget) {
+            appendOutput([
+              { text: `Uso: nmap -sP ${subnetCidr}   (escaneo de subred)`, type: 'error' },
+              { text: `     nmap ${subnetBase}.1       (escaneo TCP de puertos en un host)`, type: 'info' }
+            ]);
+            break;
+          }
+
+          const isCidrTarget = rawTarget.includes('/');
+          if (isSubnetSweepFlag || isCidrTarget) {
+            const sweepTarget = isCidrTarget ? rawTarget : `${rawTarget.split('.').slice(0, 3).join('.')}.0/24`;
+            const data = await fetchJsonWithAuth(
+              `/api/scan-real-arp?subnet=${encodeURIComponent(sweepTarget)}&demo=false&speed=fast`
+            );
+            const foundDevices: any[] = Array.isArray(data.devices) ? data.devices : [];
+            const maskBits = parseInt(sweepTarget.split('/')[1] || '24', 10);
+            const hostCapacity = maskBits >= 24 && maskBits <= 30 ? Math.max(1, Math.pow(2, 32 - maskBits) - 2) : 254;
+
+            const outputs: TerminalLine[] = [
+              { text: `Iniciando barrido real RedMonitor sobre ${sweepTarget}...`, type: 'info' },
+              { text: '', type: 'output' }
+            ];
+
+            for (const d of foundDevices) {
+              const pingMs = typeof d.ping === 'number' && d.ping > 0 ? d.ping : 1;
+              const latSec = (pingMs / 1000).toFixed(3);
+              outputs.push({
+                text: `Host activo: ${d.hostname ? `${d.hostname} (${d.ip})` : d.ip}`,
+                type: 'success'
+              });
+              outputs.push({
+                text: `   Host is up (${latSec}s latency). MAC: ${d.mac || '—'} (${d.vendor || 'Dispositivo LAN'})`,
+                type: 'output'
+              });
+            }
+
+            outputs.push(
+              { text: '', type: 'output' },
+              {
+                text: `Escaneo finalizado: rango ${sweepTarget} (${hostCapacity} direcciones útiles). ${foundDevices.length} hosts activos reportados por ARP/ICMP.`,
+                type: 'success'
+              }
+            );
+            appendOutput(outputs);
+            break;
+          }
+
+          // Single host TCP port scan
+          let targetIp = rawTarget;
+          if (!isIpv4Literal(rawTarget)) {
+            const dnsRes = await fetchJsonWithAuth('/api/tools/nslookup', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ target: rawTarget })
+            });
+            if (!dnsRes.ipv4 || dnsRes.ipv4.length === 0) {
+              appendOutput([
+                { text: `No se pudo resolver "${rawTarget}" a una dirección IPv4 para escanear puertos.`, type: 'error' }
+              ]);
+              break;
+            }
+            targetIp = dnsRes.ipv4[0];
+          }
+
+          const knownDevice = devices.find((d) => d.ip === targetIp);
+          const scan = await fetchJsonWithAuth('/api/portscan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ip: targetIp,
+              mac: knownDevice?.mac,
+              vendor: knownDevice?.vendor,
+              host: knownDevice?.host || rawTarget
+            })
+          });
+
+          const outputs: TerminalLine[] = [
+            {
+              text: `Reporte TCP de puertos para ${rawTarget}${targetIp !== rawTarget ? ` (${targetIp})` : ''} (${((scan.scanTimeMs || 0) / 1000).toFixed(3)}s):`,
+              type: 'info'
+            }
+          ];
+
+          if (scan.isSimulated) {
+            outputs.push({
+              text: '[Aviso] Entorno Cloud detectado sin acceso directo a la LAN; mostrando perfil estimado de puertos.',
+              type: 'error'
+            });
+          }
+
+          outputs.push({ text: '  PORT       STATE     SERVICE                 BANNER / DETALLE', type: 'info' });
+          const openPorts = (scan.ports || []).filter((p: any) => p.status === 'open');
+          if (openPorts.length === 0) {
+            outputs.push({
+              text: `  Ninguno de los ${scan.totalScanned || 16} puertos TCP comunes respondió como abierto (cerrados o filtrados).`,
+              type: 'output'
+            });
+          } else {
+            for (const p of openPorts) {
+              outputs.push({
+                text: `  ${`${p.port}/tcp`.padEnd(11, ' ')}${'open'.padEnd(10, ' ')}${String(p.service).padEnd(24, ' ')}${p.banner || ''}`,
+                type: 'success'
+              });
+            }
+          }
+
+          outputs.push({
+            text: `Resumen: ${openPorts.length} abiertos de ${scan.totalScanned || 16} puertos TCP verificados.`,
+            type: openPorts.length > 0 ? 'success' : 'info'
+          });
+          appendOutput(outputs);
+          break;
+        }
+
+        default:
+          appendOutput([
+            { text: `"${baseCmd}" no se reconoce como un comando de diagnóstico soportado.`, type: 'error' },
+            { text: 'Escribe "help" para ver los comandos reales disponibles.', type: 'info' }
+          ]);
+          break;
+      }
+    } catch (err: any) {
+      appendOutput([
+        {
+          text: `Error ejecutando "${cmdText}": ${err?.message || 'Error inesperado de comunicación'}`,
+          type: 'error'
+        }
+      ]);
+    } finally {
+      setIsExecuting(false);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -543,7 +773,7 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
           </div>
 
           <p className="text-[10px] text-slate-500 font-sans leading-tight mb-4">
-            Selecciona un comando para cargarlo en la consola. Esto te permite testear diagnósticos físicos e inspeccionar la respuesta de los hosts en vivo.
+            Selecciona un comando para cargarlo en la consola. Ejecuta pruebas reales de ICMP, DNS, ARP, sockets y puertos desde el backend.
           </p>
 
           <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
@@ -553,7 +783,7 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
                 Básicos de Configuración
               </span>
               <div className="space-y-1">
-                {commandPresets.filter(p => p.category === 'básicos').map((p, idx) => (
+                {commandPresets.filter((p) => p.category === 'básicos').map((p, idx) => (
                   <button
                     key={idx}
                     onClick={() => selectCommand(p.cmd)}
@@ -576,10 +806,10 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
             {/* Category: Diagnóstico */}
             <div className="pt-2">
               <span className="text-[9px] font-mono font-bold text-emerald-500 uppercase tracking-widest block mb-1">
-                Diagnóstico de Capa 3
+                Diagnóstico de Capa 3 y Puertos
               </span>
               <div className="space-y-1">
-                {commandPresets.filter(p => p.category === 'diagnóstico').map((p, idx) => (
+                {commandPresets.filter((p) => p.category === 'diagnóstico').map((p, idx) => (
                   <button
                     key={idx}
                     onClick={() => selectCommand(p.cmd)}
@@ -605,7 +835,7 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
                 Avanzados / Enrutamiento
               </span>
               <div className="space-y-1">
-                {commandPresets.filter(p => p.category === 'avanzados').map((p, idx) => (
+                {commandPresets.filter((p) => p.category === 'avanzados').map((p, idx) => (
                   <button
                     key={idx}
                     onClick={() => selectCommand(p.cmd)}
@@ -634,7 +864,9 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
             Explicador Técnico en Vivo
           </div>
           {(() => {
-            const activeMatch = commandPresets.find(p => p.cmd === inputVal || inputVal.startsWith(p.cmd.split(' ')[0]));
+            const activeMatch = commandPresets.find(
+              (p) => p.cmd === inputVal || (inputVal.trim() && inputVal.trim().startsWith(p.cmd.split(' ')[0]))
+            );
             if (activeMatch) {
               return (
                 <div className="text-slate-400 font-sans leading-relaxed">
@@ -644,7 +876,7 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
             }
             return (
               <p className="text-slate-500 font-sans leading-relaxed">
-                Escribe un comando o haz clic en uno de la lista superior para visualizar la teoría y su impacto real en la resolución de problemas de capa física y de red.
+                Escribe un comando o haz clic en uno de la lista superior para consultar su propósito real antes de ejecutarlo.
               </p>
             );
           })()}
@@ -654,38 +886,50 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
       {/* TERMINAL EMULATOR */}
       <div className="lg:col-span-8 bg-[#02050b] p-5 flex flex-col justify-between min-h-[460px]">
         {/* Terminal Header */}
-        <div className="flex items-center justify-between border-b border-slate-900 pb-2 mb-4">
-          <div className="flex items-center gap-2">
-            <Terminal className="h-4 w-4 text-emerald-400 animate-pulse" />
-            <span className="font-mono text-xs font-semibold text-slate-400">CMD.EXE (Símbolo del Sistema)</span>
+        <div className="flex items-center justify-between border-b border-slate-900 pb-2 mb-4 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Terminal className="h-4 w-4 text-emerald-400 shrink-0" />
+            <span className="font-mono text-xs font-semibold text-slate-300 truncate">
+              RedMonitor CLI • Motor Real Backend (ICMP/DNS/OS)
+            </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button 
+          <div className="flex items-center gap-2 shrink-0">
+            {isExecuting ? (
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-400">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Ejecutando...
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-400/80">
+                <Activity className="h-3 w-3" />
+                Listo
+              </span>
+            )}
+            <button
               onClick={() => setTerminalLines([])}
-              title="Llimpiar consola"
+              title="Limpiar consola"
               className="p-1 hover:bg-slate-900 rounded-sm text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
-            <div className="flex gap-1 pl-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-slate-800"></span>
-              <span className="w-2.5 h-2.5 rounded-full bg-slate-800"></span>
-              <span className="w-2.5 h-2.5 rounded-full bg-slate-800"></span>
-            </div>
           </div>
         </div>
 
         {/* Lines display */}
-        <div className="flex-1 font-mono text-xs text-slate-300 overflow-y-auto space-y-1.5 pr-2 max-h-[350px]">
+        <div className="flex-1 font-mono text-xs text-slate-300 overflow-y-auto space-y-1 pr-2 max-h-[350px]">
           {terminalLines.map((line, idx) => (
-            <div 
-              key={idx} 
+            <div
+              key={idx}
               className={`leading-relaxed whitespace-pre-wrap ${
-                line.type === 'input' ? 'text-white font-semibold' :
-                line.type === 'error' ? 'text-red-400' :
-                line.type === 'success' ? 'text-emerald-400' :
-                line.type === 'info' ? 'text-cyan-400' :
-                'text-slate-300'
+                line.type === 'input'
+                  ? 'text-white font-semibold'
+                  : line.type === 'error'
+                  ? 'text-red-400'
+                  : line.type === 'success'
+                  ? 'text-emerald-400'
+                  : line.type === 'info'
+                  ? 'text-cyan-400'
+                  : 'text-slate-300'
               }`}
             >
               {line.text}
@@ -695,13 +939,17 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
         </div>
 
         {/* Interactive input line */}
-        <form onSubmit={handleCommandSubmit} className="mt-4 pt-3 border-t border-slate-900 flex items-center gap-2 font-mono text-xs">
-          <span className="text-emerald-400 font-bold shrink-0">C:\Users\RedMonitor&gt;</span>
+        <form
+          onSubmit={handleCommandSubmit}
+          className="mt-4 pt-3 border-t border-slate-900 flex items-center gap-2 font-mono text-xs"
+        >
+          <span className="text-emerald-400 font-bold shrink-0">RedMonitor@{subnetBase}&gt;</span>
           <input
             ref={inputRef}
             type="text"
-            className="flex-1 bg-transparent border-none outline-none text-white font-mono placeholder-slate-700 caret-cyan-400 text-xs py-1"
-            placeholder="Escribe un comando... (e.g. ping 192.168.1.1)"
+            disabled={isExecuting}
+            className="flex-1 bg-transparent border-none outline-none text-white font-mono placeholder-slate-700 caret-cyan-400 text-xs py-1 disabled:opacity-60"
+            placeholder={`Escribe un comando... (ej. ping ${subnetBase}.1)`}
             value={inputVal}
             onChange={(e) => setInputVal(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -709,10 +957,17 @@ export default function NetworkCMDConsole({ devices, subnetSegment }: NetworkCMD
           />
           <button
             type="submit"
-            className="p-1 px-2.5 rounded-xs bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20 active:scale-95 transition-all cursor-pointer flex items-center gap-1 text-[10px]"
+            disabled={isExecuting}
+            className="p-1 px-2.5 rounded-xs bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20 active:scale-95 transition-all cursor-pointer flex items-center gap-1 text-[10px] disabled:opacity-50"
           >
-            <span>Run</span>
-            <CornerDownLeft className="h-3 w-3" />
+            {isExecuting ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <>
+                <span>Run</span>
+                <CornerDownLeft className="h-3 w-3" />
+              </>
+            )}
           </button>
         </form>
       </div>

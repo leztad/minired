@@ -450,7 +450,7 @@ export default function TestingCenter({
             Consola de Diagnóstico Físico e Interactividad LAN (CMD)
           </h3>
           <p className="text-[11px] text-slate-500 font-sans">
-            Consola interactiva que simula comandos de red de bajo nivel (capa 2 y capa 3) acoplada dinámicamente con el inventario de hosts activos de la subred {subnetSegment}.0/24.
+            Consola interactiva conectada al motor real de red del servidor RedMonitor (ICMP, DNS, traceroute, tabla ARP, sockets OS y escaneo TCP/IP) sobre la subred {subnetSegment.includes('/') ? subnetSegment : `${subnetSegment}.0/24`}.
           </p>
         </div>
         <NetworkCMDConsole devices={devices} subnetSegment={subnetSegment} />
