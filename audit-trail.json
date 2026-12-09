@@ -1,0 +1,22 @@
+[
+  {
+    "id": "9bf5231c-302f-4793-a0d6-e0a6edf2ee8d",
+    "timestamp": "2026-12-09T03:18:49.924Z",
+    "username": "tester",
+    "role": "admin",
+    "category": "system",
+    "action": "Solicitud de actualización remota rechazada (sin repositorio configurado)",
+    "target": "stable -> v9.9.9",
+    "severity": "info"
+  },
+  {
+    "id": "0c54007d-1be3-4572-b883-28ed1b864d44",
+    "timestamp": "2026-12-09T03:17:30.918Z",
+    "username": "tester",
+    "role": "admin",
+    "category": "system",
+    "action": "Solicitud de actualización remota rechazada (sin repositorio configurado)",
+    "target": "stable -> v9.9.9",
+    "severity": "info"
+  }
+]

@@ -28,6 +28,7 @@ export interface SnmpTelemetryResult {
   community: string;
   version: '1' | '2c' | '3';
   isLiveSnmp: boolean;
+  reachable?: boolean;
   responseTimeMs: number;
   sysName: string;
   sysDescr: string;
@@ -244,7 +245,45 @@ export function generateSynthesizedTelemetry(
     isEncrypted: isV3 && (v3Config?.securityLevel === 'authPriv' || !v3Config?.securityLevel),
     sourceNote: isV3 
       ? `Perfil emulado de telemetría SNMPv3 (USM AuthPriv con cifrado ${v3Config?.privProtocol?.toUpperCase() || 'AES'} y autenticación ${v3Config?.authProtocol?.toUpperCase() || 'SHA-256'}).`
-      : "Respuesta emulada por motor de telemetría (Equipo no respondió en UDP:161 con community 'public')."
+      : "Respuesta emulada manualmente bajo modo de demostración."
+  };
+}
+
+export function createUnreachableSnmpResult(
+  ip: string,
+  community: string,
+  versionStr: string,
+  responseTimeMs: number,
+  reason: string,
+  v3Config?: SnmpV3Config
+): SnmpTelemetryResult {
+  const isV3 = versionStr === "3";
+  return {
+    ip,
+    community: isV3 ? "USM" : community,
+    version: isV3 ? "3" : (versionStr === "1" ? "1" : "2c"),
+    isLiveSnmp: false,
+    reachable: false,
+    responseTimeMs,
+    sysName: "Sin respuesta SNMP",
+    sysDescr: reason,
+    sysUptime: "—",
+    sysUptimeSeconds: 0,
+    sysLocation: "—",
+    sysContact: "—",
+    cpuPercent: 0,
+    memoryTotalMb: 0,
+    memoryUsedMb: 0,
+    memoryFreeMb: 0,
+    memoryPercent: 0,
+    fanStatus: "N/A",
+    interfaces: [],
+    v3User: isV3 ? v3Config?.user : undefined,
+    v3SecurityLevel: isV3 ? v3Config?.securityLevel : undefined,
+    v3AuthProtocol: isV3 ? v3Config?.authProtocol : undefined,
+    v3PrivProtocol: isV3 ? v3Config?.privProtocol : undefined,
+    error: reason,
+    sourceNote: reason
   };
 }
 
@@ -279,8 +318,17 @@ export async function queryRealSnmpDevice(
 
     // Safety timeout
     const timer = setTimeout(() => {
-      console.log(`SNMP timeout for ${ip}:${port} (${versionStr}), falling back to simulated profile.`);
-      safeResolve(generateSynthesizedTelemetry(ip, hostHint, vendorHint, versionStr, v3Config));
+      const elapsed = Date.now() - startTime;
+      safeResolve(
+        createUnreachableSnmpResult(
+          ip,
+          community,
+          versionStr,
+          elapsed,
+          `Agente SNMP no respondió en ${ip}:${port} (timeout tras ${timeoutMs} ms).`,
+          v3Config
+        )
+      );
     }, timeoutMs + 300);
 
     try {
@@ -341,7 +389,16 @@ export async function queryRealSnmpDevice(
       session.get(oidsToGet, (error: any, varbinds: any[]) => {
         if (error || !varbinds || varbinds.length === 0) {
           clearTimeout(timer);
-          safeResolve(generateSynthesizedTelemetry(ip, hostHint, vendorHint));
+          safeResolve(
+            createUnreachableSnmpResult(
+              ip,
+              community,
+              versionStr,
+              Date.now() - startTime,
+              error?.message ? `Error SNMP: ${error.message}` : `El agente SNMP en ${ip}:${port} no devolvió OIDs válidos.`,
+              v3Config
+            )
+          );
           return;
         }
 
@@ -382,23 +439,29 @@ export async function queryRealSnmpDevice(
         });
 
         if (!sysDescr && !sysName && sysUptimeTicks === 0) {
-          // If response was completely blank / all OID errors, fallback
           clearTimeout(timer);
-          safeResolve(generateSynthesizedTelemetry(ip, hostHint, vendorHint));
+          safeResolve(
+            createUnreachableSnmpResult(
+              ip,
+              community,
+              versionStr,
+              elapsed,
+              `El dispositivo ${ip}:${port} respondió sin datos MIB-II válidos (verifique comunidad o permisos SNMP).`,
+              v3Config
+            )
+          );
           return;
         }
 
         // Fetch network interfaces table (ifTable: 1.3.6.1.2.1.2.2)
         const interfaces: SnmpInterfaceData[] = [];
         session.table("1.3.6.1.2.1.2.2", 20, (tableError: any, table: any) => {
-          clearTimeout(timer);
-
           if (!tableError && table) {
             for (const ifIndex in table) {
               const row = table[ifIndex];
               const descr = row["2"] ? row["2"].toString() : `if-${ifIndex}`;
               const typeVal = row["3"] || 6;
-              const speedBps = Number(row["5"]) || 100000000;
+              const speedBps = Number(row["5"]) || 0;
               const macBytes = row["6"];
               let macStr = "—";
               if (Buffer.isBuffer(macBytes) && macBytes.length === 6) {
@@ -407,6 +470,8 @@ export async function queryRealSnmpDevice(
               const operStatus = row["8"] === 1 ? 'up' : 'down';
               const inOctets = Number(row["10"]) || 0;
               const outOctets = Number(row["16"]) || 0;
+              const inErrors = Number(row["14"]) || 0;
+              const outErrors = Number(row["20"]) || 0;
 
               interfaces.push({
                 index: Number(ifIndex),
@@ -416,53 +481,92 @@ export async function queryRealSnmpDevice(
                 mac: macStr,
                 status: operStatus,
                 inOctets,
-                outOctets
+                outOctets,
+                inErrors,
+                outErrors
               });
             }
           }
 
-          const memMb = hrMemKb > 0 ? Math.round(hrMemKb / 1024) : 1024;
-          const memUsedMb = Math.round(memMb * 0.45);
-          const cpuFinal = cpuLoad >= 0 ? cpuLoad : 25;
+          // Query Host-Resources Storage Table (hrStorageTable: 1.3.6.1.2.1.25.2.3.1) for actual RAM usage
+          session.table("1.3.6.1.2.1.25.2.3.1", 20, (storageErr: any, storageTable: any) => {
+            clearTimeout(timer);
 
-          const isSecured = isV3 && (v3Config?.securityLevel === 'authPriv' || !v3Config?.securityLevel);
+            let memMb = hrMemKb > 0 ? Math.round(hrMemKb / 1024) : 0;
+            let memUsedMb = 0;
 
-          safeResolve({
-            ip,
-            community: isV3 ? "USM-Secured" : community,
-            version: (isV3 ? "3" : versionStr) as any,
-            isLiveSnmp: true,
-            responseTimeMs: elapsed,
-            sysName: sysName || ip,
-            sysDescr: sysDescr || "SNMP Agent",
-            sysUptime: formatTimeTicks(sysUptimeTicks),
-            sysUptimeSeconds: Math.floor(sysUptimeTicks / 100),
-            sysLocation: sysLocation || "No configurado",
-            sysContact: sysContact || "No configurado",
-            cpuPercent: cpuFinal,
-            memoryTotalMb: memMb,
-            memoryUsedMb: memUsedMb,
-            memoryFreeMb: memMb - memUsedMb,
-            memoryPercent: Math.round((memUsedMb / memMb) * 100),
-            temperatureC: 39,
-            fanStatus: 'OK',
-            interfaces: interfaces.length > 0 ? interfaces : generateSynthesizedTelemetry(ip).interfaces,
-            rawVarbinds: rawList,
-            v3User: isV3 ? v3Config?.user : undefined,
-            v3SecurityLevel: isV3 ? v3Config?.securityLevel : undefined,
-            v3AuthProtocol: isV3 ? v3Config?.authProtocol : undefined,
-            v3PrivProtocol: isV3 ? v3Config?.privProtocol : undefined,
-            isEncrypted: isSecured,
-            sourceNote: isV3 
-              ? `Telemetría SNMPv3 (USM ${v3Config?.securityLevel || 'AuthPriv'} Cifrado con ${v3Config?.privProtocol?.toUpperCase() || 'AES'} y ${v3Config?.authProtocol?.toUpperCase() || 'SHA-256'}) obtenida en vivo vía UDP:161.`
-              : "Telemetría SNMP en vivo obtenida exitosamente vía UDP:161."
+            if (!storageErr && storageTable) {
+              let ramTotalBytes = 0;
+              let ramUsedBytes = 0;
+              for (const idx in storageTable) {
+                const row = storageTable[idx];
+                const storageType = String(row["2"] || "");
+                const descr = String(row["3"] || "").toLowerCase();
+                const allocUnits = Number(row["4"]) || 0;
+                const sizeUnits = Number(row["5"]) || 0;
+                const usedUnits = Number(row["6"]) || 0;
+                // hrStorageRam = 1.3.6.1.2.1.25.2.1.2
+                if (storageType === "1.3.6.1.2.1.25.2.1.2" || descr.includes("physical memory") || descr === "ram") {
+                  ramTotalBytes += allocUnits * sizeUnits;
+                  ramUsedBytes += allocUnits * usedUnits;
+                }
+              }
+              if (ramTotalBytes > 0) {
+                memMb = Math.round(ramTotalBytes / (1024 * 1024));
+                memUsedMb = Math.round(ramUsedBytes / (1024 * 1024));
+              }
+            }
+
+            const memFreeMb = memMb > 0 ? Math.max(0, memMb - memUsedMb) : 0;
+            const memPercent = memMb > 0 && memUsedMb > 0 ? Math.round((memUsedMb / memMb) * 100) : 0;
+            const cpuFinal = cpuLoad >= 0 ? cpuLoad : 0;
+            const isSecured = isV3 && (v3Config?.securityLevel === 'authPriv' || !v3Config?.securityLevel);
+
+            safeResolve({
+              ip,
+              community: isV3 ? "USM-Secured" : community,
+              version: (isV3 ? "3" : versionStr) as any,
+              isLiveSnmp: true,
+              reachable: true,
+              responseTimeMs: elapsed,
+              sysName: sysName || ip,
+              sysDescr: sysDescr || "SNMP Agent",
+              sysUptime: formatTimeTicks(sysUptimeTicks),
+              sysUptimeSeconds: Math.floor(sysUptimeTicks / 100),
+              sysLocation: sysLocation || "No configurado",
+              sysContact: sysContact || "No configurado",
+              cpuPercent: cpuFinal,
+              memoryTotalMb: memMb,
+              memoryUsedMb: memUsedMb,
+              memoryFreeMb: memFreeMb,
+              memoryPercent: memPercent,
+              fanStatus: 'N/A',
+              interfaces,
+              rawVarbinds: rawList,
+              v3User: isV3 ? v3Config?.user : undefined,
+              v3SecurityLevel: isV3 ? v3Config?.securityLevel : undefined,
+              v3AuthProtocol: isV3 ? v3Config?.authProtocol : undefined,
+              v3PrivProtocol: isV3 ? v3Config?.privProtocol : undefined,
+              isEncrypted: isSecured,
+              sourceNote: isV3
+                ? `Telemetría SNMPv3 (USM ${v3Config?.securityLevel || 'AuthPriv'}) obtenida en vivo vía UDP:${port}.`
+                : `Telemetría SNMP en vivo obtenida exitosamente vía UDP:${port}.`
+            });
           });
         });
       });
     } catch (err: any) {
       clearTimeout(timer);
-      console.error("SNMP session error:", err);
-      safeResolve(generateSynthesizedTelemetry(ip, hostHint, vendorHint, versionStr, v3Config));
+      safeResolve(
+        createUnreachableSnmpResult(
+          ip,
+          community,
+          versionStr,
+          Date.now() - startTime,
+          `Error inicializando sesión SNMP con ${ip}:${port}: ${err.message}`,
+          v3Config
+        )
+      );
     }
   });
 }

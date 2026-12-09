@@ -216,19 +216,8 @@ export const getHostSerialNumber = (): string => {
     console.error("Error reading host hardware serial number:", err);
   }
 
-  try {
-    const name = os.hostname() || "netmonitor-host";
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) {
-      hash = (hash << 5) - hash + name.charCodeAt(i);
-      hash |= 0;
-    }
-    cachedHostSerial = "SYS-" + Math.abs(hash).toString(16).toUpperCase().padStart(8, "0");
-    return cachedHostSerial;
-  } catch {
-    cachedHostSerial = "SYS-A5B2C9D1";
-    return cachedHostSerial;
-  }
+  cachedHostSerial = "No disponible";
+  return cachedHostSerial;
 };
 
 export const generateSerialNumberForMac = (mac: string, vendorName: string): string => {
@@ -461,8 +450,7 @@ export const resolveHostname = async (ip: string, mac?: string, vendor?: string)
     return `Celular-Smartphone-WiFi-Privado (.${ipSuffix})`;
   }
 
-  if (ipSuffix === "1" || ipSuffix === "254") return `Gateway-Router-Principal (.${ipSuffix})`;
-  if (ipSuffix === "55") return `Workstation-EstePC (.${ipSuffix})`;
+  if (ipSuffix === "1" || ipSuffix === "254") return `Gateway-Router (.${ipSuffix})`;
 
   return `dispositivo-${ipParts.join("_")}`;
 };

@@ -41,6 +41,11 @@ describe('Server Security, Persistence & Network Diagnostics', () => {
 
     const { default: networkToolsRoutes } = await import('../routes/networkToolsRoutes');
     const { default: preferencesRoutes } = await import('../routes/preferencesRoutes');
+    const { default: snmpRoutes } = await import('../routes/snmpRoutes');
+    const { default: securityComplianceRoutes } = await import('../routes/securityComplianceRoutes');
+    const { default: systemUpdatesRoutes } = await import('../routes/systemUpdatesRoutes');
+    const { resetSlaObservationsCacheForTests } = await import('../slaReportService');
+    resetSlaObservationsCacheForTests();
 
     validToken = createSession({
       userId: 'user-test-1',
@@ -53,6 +58,9 @@ describe('Server Security, Persistence & Network Diagnostics', () => {
     app.use(express.json());
     app.use(networkToolsRoutes);
     app.use(preferencesRoutes);
+    app.use(snmpRoutes);
+    app.use(securityComplianceRoutes);
+    app.use(systemUpdatesRoutes);
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {
@@ -285,6 +293,239 @@ describe('Server Security, Persistence & Network Diagnostics', () => {
       // Direct service helper check
       updateUserPreferences('user-direct', { theme: 'dark', locationName: 'Bodega 2' });
       expect(getUserPreferences('user-direct').locationName).toBe('Bodega 2');
+    });
+  });
+
+  describe('Real Hardware Telemetry, Portscan, Speedtest, SNMP, SLA & Updates', () => {
+    it('returns real OS interfaces and net-stats byte counters without fake fallbacks', async () => {
+      const ifRes = await fetch(`${baseUrl}/api/interfaces`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      expect(ifRes.status).toBe(200);
+      const ifData = await ifRes.json();
+      expect(Array.isArray(ifData)).toBe(true);
+
+      const statsRes = await fetch(`${baseUrl}/api/tools/net-stats`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      expect(statsRes.status).toBe(200);
+      const statsData = await statsRes.json();
+      expect(typeof statsData.timestamp).toBe('number');
+      expect(typeof statsData.totalRxBytes).toBe('number');
+      expect(typeof statsData.totalTxBytes).toBe('number');
+      expect(Array.isArray(statsData.interfaces)).toBe(true);
+    });
+
+    it('performs genuine TCP socket portscan with isSimulated: false', async () => {
+      const addr = server.address();
+      const listenPort = typeof addr === 'object' && addr ? addr.port : 3000;
+      const closedPort = listenPort === 65430 ? 65431 : 65430;
+
+      const scanRes = await fetch(`${baseUrl}/api/portscan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({
+          ip: '127.0.0.1',
+          customPorts: [listenPort, closedPort]
+        })
+      });
+
+      expect(scanRes.status).toBe(200);
+      const scanData = await scanRes.json();
+      expect(scanData.isSimulated).toBe(false);
+      expect(Array.isArray(scanData.results)).toBe(true);
+
+      const openEntry = scanData.results.find((r: any) => r.port === listenPort);
+      const closedEntry = scanData.results.find((r: any) => r.port === closedPort);
+      expect(openEntry?.status).toBe('open');
+      expect(closedEntry?.status).toBe('closed');
+    });
+
+    it('serves real speedtest ping, download stream, and binary upload measurements', async () => {
+      const pingRes = await fetch(`${baseUrl}/api/tools/speedtest/ping`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      expect(pingRes.status).toBe(200);
+      const pingJson = await pingRes.json();
+      expect(pingJson.ok).toBe(true);
+
+      const dlRes = await fetch(`${baseUrl}/api/tools/speedtest/download?bytes=65536`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      expect(dlRes.status).toBe(200);
+      const dlBuf = await dlRes.arrayBuffer();
+      expect(dlBuf.byteLength).toBe(65536);
+
+      const uploadPayload = new Uint8Array(65536).fill(0x5a);
+      const ulRes = await fetch(`${baseUrl}/api/tools/speedtest/upload`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: uploadPayload
+      });
+      expect(ulRes.status).toBe(200);
+      const ulJson = await ulRes.json();
+      expect(ulJson.ok).toBe(true);
+      expect(ulJson.receivedBytes).toBe(65536);
+      expect(typeof ulJson.mbps).toBe('number');
+    });
+
+    it('validates SNMP/OID inputs and reports unreachable state without fake data', async () => {
+      const badPortRes = await fetch(`${baseUrl}/api/snmp/telemetry`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ ip: '127.0.0.1', port: 99999 })
+      });
+      expect(badPortRes.status).toBe(400);
+
+      const badOidRes = await fetch(`${baseUrl}/api/snmp/query-oid`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ ip: '127.0.0.1', oids: ['invalid-oid'] })
+      });
+      expect(badOidRes.status).toBe(400);
+
+      const fullMapRes = await fetch(`${baseUrl}/api/topology/full-map`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ switches: [] })
+      });
+      expect(fullMapRes.status).toBe(200);
+      const fullMapData = await fullMapRes.json();
+      expect(fullMapData.switches).toEqual([]);
+
+      const snmpUnreachRes = await fetch(`${baseUrl}/api/snmp/telemetry`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ ip: '127.0.0.1', port: 65432, forceSimulate: false })
+      });
+      expect(snmpUnreachRes.status).toBe(200);
+      const snmpJson = await snmpUnreachRes.json();
+      expect(snmpJson.isLiveSnmp).toBe(false);
+      expect(snmpJson.reachable).toBe(false);
+      expect(snmpJson.interfaces).toEqual([]);
+
+      const topoUnreachRes = await fetch(`${baseUrl}/api/topology/discover`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ switchIp: '127.0.0.1', port: 65432 })
+      });
+      expect(topoUnreachRes.status).toBe(200);
+      const topoJson = await topoUnreachRes.json();
+      expect(topoJson.isLiveDiscovery).toBe(false);
+      expect(topoJson.reachable).toBe(false);
+      expect(topoJson.ports).toEqual([]);
+      expect(topoJson.neighbors).toEqual([]);
+    }, 15000);
+
+    it('records persistent real SLA observations and avoids hardcoded fake uptimes', async () => {
+      const { resetSlaObservationsCacheForTests } = await import('../slaReportService');
+      resetSlaObservationsCacheForTests();
+
+      const emptyRes = await fetch(`${baseUrl}/api/sla/report`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ devices: [] })
+      });
+      expect(emptyRes.status).toBe(200);
+      const emptyReport = await emptyRes.json();
+      expect(emptyReport.observationMode).toBe('real_samples');
+      expect(emptyReport.services).toEqual([]);
+
+      const sample1 = await fetch(`${baseUrl}/api/sla/report`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({
+          devices: [
+            { ip: '10.0.0.1', host: 'Core GW', tipo: 'Router', estado: 'OK', ping: 2 },
+            { ip: '10.0.0.2', host: 'Backup NAS', tipo: 'NAS', estado: 'Caído', ping: null }
+          ]
+        })
+      });
+      expect(sample1.status).toBe(200);
+      const report1 = await sample1.json();
+      expect(report1.observationMode).toBe('real_samples');
+      expect(report1.services.length).toBe(2);
+      const gw = report1.services.find((s: any) => s.ip === '10.0.0.1');
+      const nas = report1.services.find((s: any) => s.ip === '10.0.0.2');
+      expect(gw.uptime30d).toBe(100);
+      expect(gw.samplesCount).toBe(1);
+      expect(nas.uptime30d).toBe(0);
+      expect(nas.outagesCount30d).toBe(1);
+    });
+
+    it('returns real system diagnostics, rejects OTA updates without remote repo (501), and validates SSL hosts', async () => {
+      const verRes = await fetch(`${baseUrl}/api/system/version`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      expect(verRes.status).toBe(200);
+      const verJson = await verRes.json();
+      expect(typeof verJson.version).toBe('string');
+      expect(typeof verJson.checks?.expressListening).toBe('boolean');
+
+      const updRes = await fetch(`${baseUrl}/api/system/check-updates`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      expect(updRes.status).toBe(200);
+      const updJson = await updRes.json();
+      expect(updJson.updateSource).toBe('local');
+      expect(updJson.available).toBe(false);
+
+      const triggerRes = await fetch(`${baseUrl}/api/system/trigger-update`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ version: '9.9.9', channel: 'stable' })
+      });
+      expect(triggerRes.status).toBe(501);
+
+      const badSslHost = await fetch(`${baseUrl}/api/ssl/audit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ host: '169.254.169.254', port: 443 })
+      });
+      expect(badSslHost.status).toBe(400);
+
+      const badSslPort = await fetch(`${baseUrl}/api/ssl/audit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${validToken}`
+        },
+        body: JSON.stringify({ host: 'example.com', port: 70000 })
+      });
+      expect(badSslPort.status).toBe(400);
     });
   });
 });

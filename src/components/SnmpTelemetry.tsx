@@ -26,6 +26,7 @@ export interface SnmpTelemetryResult {
   community: string;
   version: '1' | '2c' | '3';
   isLiveSnmp: boolean;
+  reachable?: boolean;
   responseTimeMs: number;
   sysName: string;
   sysDescr: string;
@@ -42,6 +43,7 @@ export interface SnmpTelemetryResult {
   temperatureC?: number;
   fanStatus?: 'OK' | 'Warning' | 'Error' | 'N/A';
   interfaces: SnmpInterfaceData[];
+  error?: string;
   sourceNote: string;
   v3User?: string;
   v3SecurityLevel?: string;
@@ -142,7 +144,11 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
       const data: SnmpTelemetryResult = await res.json();
       setTelemetry(data);
       if (onAddLog) {
-        onAddLog(`Telemetría SNMP consultada para ${data.ip} (${data.sysName}) - CPU: ${data.cpuPercent}%`, 'info');
+        if (data.isLiveSnmp) {
+          onAddLog(`Telemetría SNMP real recibida de ${data.ip} (${data.sysName}) - CPU: ${data.cpuPercent}%`, 'success');
+        } else {
+          onAddLog(`Sin respuesta SNMP en ${data.ip}: ${data.error || data.sourceNote}`, 'warning');
+        }
       }
     } catch (err: any) {
       console.error("Error fetching SNMP telemetry:", err);
@@ -206,8 +212,6 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
   };
-
-  const activeDevice = devices.find(d => d.ip === targetIp);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -352,17 +356,22 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
             <select
               value={targetIp}
               onChange={(e) => {
+                if (!e.target.value) return;
                 setTargetIp(e.target.value);
                 const dev = devices.find(d => d.ip === e.target.value);
                 if (dev && onSelectDevice) onSelectDevice(dev);
               }}
               className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-300 focus:outline-none truncate"
             >
-              {devices.map(d => (
-                <option key={d.id || d.ip} value={d.ip}>
-                  {d.ip} — {d.host !== '—' ? d.host : d.vendor || 'Host'} ({d.estado})
-                </option>
-              ))}
+              {devices.length === 0 ? (
+                <option value="">Sin inventario escaneado</option>
+              ) : (
+                devices.map(d => (
+                  <option key={d.id || d.ip} value={d.ip}>
+                    {d.ip} — {d.host !== '—' ? d.host : d.vendor || 'Host'} ({d.estado})
+                  </option>
+                ))
+              )}
             </select>
           </div>
         </div>
@@ -463,10 +472,10 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
                 telemetry.isLiveSnmp 
                   ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' 
-                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                  : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
               }`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${telemetry.isLiveSnmp ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                {telemetry.isLiveSnmp ? 'TELEMETRÍA REAL SNMP (UDP 161)' : 'MODO SIMULADO / FALLBACK (SIN RESPUESTA UDP 161)'}
+                <span className={`w-1.5 h-1.5 rounded-full ${telemetry.isLiveSnmp ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                {telemetry.isLiveSnmp ? 'TELEMETRÍA REAL SNMP (UDP 161)' : 'SNMP NO ACCESIBLE / SIN RESPUESTA (UDP 161)'}
               </span>
 
               {telemetry.version === '3' && (
@@ -480,7 +489,7 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
                 Latencia de respuesta: <strong className="text-slate-200">{telemetry.responseTimeMs} ms</strong>
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 italic max-w-xl truncate">
+            <p className="text-[11px] text-slate-400 italic max-w-xl truncate">
               {telemetry.sourceNote}
             </p>
           </div>
@@ -531,6 +540,21 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
         <>
           {activeTab === 'resumen' && (
             <div className="space-y-4">
+              {(!telemetry.isLiveSnmp || telemetry.reachable === false) && (
+                <div className="bg-rose-950/30 border border-rose-500/40 rounded-xl p-4 flex items-start gap-3">
+                  <XCircle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs">
+                    <h4 className="font-bold text-rose-300 uppercase">Agente SNMP inaccesible en {telemetry.ip}:{port}</h4>
+                    <p className="text-rose-200/80">
+                      {telemetry.error || telemetry.sourceNote}
+                    </p>
+                    <p className="text-slate-400 text-[11px]">
+                      Verifica que el servicio SNMP (UDP/{port}) esté habilitado en el dispositivo objetivo y que la comunidad o credenciales SNMPv3 coincidan.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* SYSTEM BANNER */}
               <div className="bg-[#050914] border border-slate-800 rounded-xl p-4 shadow-lg">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800/60 pb-3">
@@ -563,7 +587,9 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
                       <Thermometer className="h-3.5 w-3.5 text-amber-400" />
                       <div>
                         <span className="text-[9px] block text-slate-500 uppercase font-mono">Temp. Chasis</span>
-                        <span className="font-mono text-amber-300 font-bold">{telemetry.temperatureC ? `${telemetry.temperatureC} °C` : 'N/A'}</span>
+                        <span className="font-mono text-amber-300 font-bold">
+                          {typeof telemetry.temperatureC === 'number' ? `${telemetry.temperatureC} °C` : 'N/A'}
+                        </span>
                       </div>
                     </div>
 
@@ -571,7 +597,7 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
                       <Activity className="h-3.5 w-3.5 text-emerald-400" />
                       <div>
                         <span className="text-[9px] block text-slate-500 uppercase font-mono">Ventilación</span>
-                        <span className="font-mono text-emerald-400 font-bold">{telemetry.fanStatus || 'OK'}</span>
+                        <span className="font-mono text-slate-300 font-bold">{telemetry.fanStatus || 'N/A'}</span>
                       </div>
                     </div>
                   </div>
@@ -600,97 +626,97 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
                 </div>
               </div>
 
-              {/* CORE METRICS: CPU & RAM GAUGES */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* CPU GAUGES */}
-                <div className="bg-[#070c1b] border border-slate-800 rounded-xl p-4 shadow-lg flex flex-col justify-between">
-                  <div className="flex items-center justify-between border-b border-slate-800/60 pb-3">
-                    <div className="flex items-center gap-2">
-                      <Cpu className="h-4 w-4 text-cyan-400" />
-                      <h4 className="text-xs font-bold text-white uppercase font-display">Carga de Procesamiento (CPU)</h4>
-                    </div>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {telemetry.cpuCores ? `${telemetry.cpuCores} Núcleos` : 'Multi-núcleo'}
-                    </span>
-                  </div>
-
-                  <div className="my-6 text-center">
-                    <div className="inline-flex items-baseline gap-1 font-mono font-bold">
-                      <span className={`text-4xl ${
-                        telemetry.cpuPercent > 85 ? 'text-rose-400' : telemetry.cpuPercent > 65 ? 'text-amber-400' : 'text-cyan-400'
-                      }`}>
-                        {telemetry.cpuPercent}
+              {/* CORE METRICS: CPU & RAM GAUGES (Shown only when agent responded) */}
+              {telemetry.isLiveSnmp && telemetry.reachable !== false && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* CPU GAUGES */}
+                  <div className="bg-[#070c1b] border border-slate-800 rounded-xl p-4 shadow-lg flex flex-col justify-between">
+                    <div className="flex items-center justify-between border-b border-slate-800/60 pb-3">
+                      <div className="flex items-center gap-2">
+                        <Cpu className="h-4 w-4 text-cyan-400" />
+                        <h4 className="text-xs font-bold text-white uppercase font-display">Carga de Procesamiento (CPU)</h4>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {telemetry.cpuCores ? `${telemetry.cpuCores} Núcleos` : 'OID CPU'}
                       </span>
-                      <span className="text-lg text-slate-500">%</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">Carga promedio instantánea en el nodo</p>
+
+                    <div className="my-6 text-center">
+                      <div className="inline-flex items-baseline gap-1 font-mono font-bold">
+                        <span className={`text-4xl ${
+                          telemetry.cpuPercent > 85 ? 'text-rose-400' : telemetry.cpuPercent > 65 ? 'text-amber-400' : 'text-cyan-400'
+                        }`}>
+                          {telemetry.cpuPercent}
+                        </span>
+                        <span className="text-lg text-slate-500">%</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1">Carga promedio reportada por el agente SNMP</p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden border border-slate-900 p-0.5">
+                        <div 
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            telemetry.cpuPercent > 85 ? 'bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.5)]' :
+                            telemetry.cpuPercent > 65 ? 'bg-amber-500' : 'bg-gradient-to-r from-cyan-500 to-indigo-500'
+                          }`}
+                          style={{ width: `${Math.min(100, telemetry.cpuPercent)}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                        <span>0%</span>
+                        <span>Umbral advertencia: 75%</span>
+                        <span>100%</span>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Progress bar */}
-                  <div className="space-y-1.5">
-                    <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden border border-slate-900 p-0.5">
-                      <div 
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          telemetry.cpuPercent > 85 ? 'bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.5)]' :
-                          telemetry.cpuPercent > 65 ? 'bg-amber-500' : 'bg-gradient-to-r from-cyan-500 to-indigo-500'
-                        }`}
-                        style={{ width: `${Math.min(100, telemetry.cpuPercent)}%` }}
-                      />
+                  {/* MEMORY RAM GAUGES */}
+                  <div className="bg-[#070c1b] border border-slate-800 rounded-xl p-4 shadow-lg flex flex-col justify-between">
+                    <div className="flex items-center justify-between border-b border-slate-800/60 pb-3">
+                      <div className="flex items-center gap-2">
+                        <HardDrive className="h-4 w-4 text-indigo-400" />
+                        <h4 className="text-xs font-bold text-white uppercase font-display">Memoria RAM Física</h4>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {telemetry.memoryTotalMb > 0 ? `Total: ${(telemetry.memoryTotalMb / 1024).toFixed(1)} GB` : 'No reportado (hrStorage MIB)'}
+                      </span>
                     </div>
-                    <div className="flex justify-between text-[10px] font-mono text-slate-500">
-                      <span>0%</span>
-                      <span>Umbral advertencia: 75%</span>
-                      <span>100%</span>
+
+                    <div className="my-6 text-center">
+                      <div className="inline-flex items-baseline gap-1 font-mono font-bold">
+                        <span className={`text-4xl ${
+                          telemetry.memoryPercent > 90 ? 'text-rose-400' : telemetry.memoryPercent > 75 ? 'text-amber-400' : 'text-indigo-400'
+                        }`}>
+                          {telemetry.memoryPercent}
+                        </span>
+                        <span className="text-lg text-slate-500">%</span>
+                      </div>
+                      <div className="flex justify-center gap-4 text-[11px] font-mono mt-1 text-slate-400">
+                        <span>En uso: <strong className="text-indigo-300">{telemetry.memoryUsedMb} MB</strong></span>
+                        <span>Libre: <strong className="text-slate-300">{telemetry.memoryFreeMb} MB</strong></span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden border border-slate-900 p-0.5">
+                        <div 
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            telemetry.memoryPercent > 90 ? 'bg-rose-500' :
+                            telemetry.memoryPercent > 75 ? 'bg-amber-500' : 'bg-gradient-to-r from-indigo-500 to-purple-500'
+                          }`}
+                          style={{ width: `${Math.min(100, telemetry.memoryPercent)}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                        <span>0%</span>
+                        <span>Crítico: 90%</span>
+                        <span>100%</span>
+                      </div>
                     </div>
                   </div>
                 </div>
-
-                {/* MEMORY RAM GAUGES */}
-                <div className="bg-[#070c1b] border border-slate-800 rounded-xl p-4 shadow-lg flex flex-col justify-between">
-                  <div className="flex items-center justify-between border-b border-slate-800/60 pb-3">
-                    <div className="flex items-center gap-2">
-                      <HardDrive className="h-4 w-4 text-indigo-400" />
-                      <h4 className="text-xs font-bold text-white uppercase font-display">Memoria RAM Física</h4>
-                    </div>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      Total: {(telemetry.memoryTotalMb / 1024).toFixed(1)} GB
-                    </span>
-                  </div>
-
-                  <div className="my-6 text-center">
-                    <div className="inline-flex items-baseline gap-1 font-mono font-bold">
-                      <span className={`text-4xl ${
-                        telemetry.memoryPercent > 90 ? 'text-rose-400' : telemetry.memoryPercent > 75 ? 'text-amber-400' : 'text-indigo-400'
-                      }`}>
-                        {telemetry.memoryPercent}
-                      </span>
-                      <span className="text-lg text-slate-500">%</span>
-                    </div>
-                    <div className="flex justify-center gap-4 text-[11px] font-mono mt-1 text-slate-400">
-                      <span>En uso: <strong className="text-indigo-300">{telemetry.memoryUsedMb} MB</strong></span>
-                      <span>Libre: <strong className="text-slate-300">{telemetry.memoryFreeMb} MB</strong></span>
-                    </div>
-                  </div>
-
-                  {/* Progress bar */}
-                  <div className="space-y-1.5">
-                    <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden border border-slate-900 p-0.5">
-                      <div 
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          telemetry.memoryPercent > 90 ? 'bg-rose-500' :
-                          telemetry.memoryPercent > 75 ? 'bg-amber-500' : 'bg-gradient-to-r from-indigo-500 to-purple-500'
-                        }`}
-                        style={{ width: `${Math.min(100, telemetry.memoryPercent)}%` }}
-                      />
-                    </div>
-                    <div className="flex justify-between text-[10px] font-mono text-slate-500">
-                      <span>0%</span>
-                      <span>Crítico: 90%</span>
-                      <span>100%</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
           )}
 
@@ -720,34 +746,44 @@ export default function SnmpTelemetry({ devices, selectedDeviceIp, onSelectDevic
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
-                    {telemetry.interfaces.map((iface) => (
-                      <tr key={iface.index} className="hover:bg-slate-900/40 transition-colors">
-                        <td className="py-2 px-3 text-slate-500">{iface.index}</td>
-                        <td className="py-2 px-3 font-semibold text-slate-200 flex items-center gap-1.5">
-                          <span className={`w-2 h-2 rounded-full ${iface.status === 'up' ? 'bg-emerald-500' : 'bg-slate-600'}`} />
-                          {iface.name}
-                        </td>
-                        <td className="py-2 px-3">
-                          <span className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold ${
-                            iface.status === 'up' 
-                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' 
-                              : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
-                          }`}>
-                            {iface.status.toUpperCase()}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-slate-300">
-                          {iface.speedMbps >= 1000 ? `${iface.speedMbps / 1000} Gbps` : `${iface.speedMbps} Mbps`}
-                        </td>
-                        <td className="py-2 px-3 text-slate-400">{iface.mac}</td>
-                        <td className="py-2 px-3 text-right text-emerald-400">
-                          {(iface.inOctets / (1024 * 1024)).toFixed(1)} MB
-                        </td>
-                        <td className="py-2 px-3 text-right text-cyan-400">
-                          {(iface.outOctets / (1024 * 1024)).toFixed(1)} MB
+                    {telemetry.interfaces.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-8 text-center font-sans text-slate-400">
+                          {telemetry.isLiveSnmp
+                            ? 'El agente SNMP no devolvió entradas en ifTable (1.3.6.1.2.1.2.2).'
+                            : 'Sin datos de interfaces: el agente SNMP no respondió en UDP/' + port + '.'}
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      telemetry.interfaces.map((iface) => (
+                        <tr key={iface.index} className="hover:bg-slate-900/40 transition-colors">
+                          <td className="py-2 px-3 text-slate-500">{iface.index}</td>
+                          <td className="py-2 px-3 font-semibold text-slate-200 flex items-center gap-1.5">
+                            <span className={`w-2 h-2 rounded-full ${iface.status === 'up' ? 'bg-emerald-500' : 'bg-slate-600'}`} />
+                            {iface.name}
+                          </td>
+                          <td className="py-2 px-3">
+                            <span className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold ${
+                              iface.status === 'up' 
+                                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' 
+                                : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                            }`}>
+                              {iface.status.toUpperCase()}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-slate-300">
+                            {iface.speedMbps >= 1000 ? `${iface.speedMbps / 1000} Gbps` : `${iface.speedMbps} Mbps`}
+                          </td>
+                          <td className="py-2 px-3 text-slate-400">{iface.mac}</td>
+                          <td className="py-2 px-3 text-right text-emerald-400">
+                            {(iface.inOctets / (1024 * 1024)).toFixed(1)} MB
+                          </td>
+                          <td className="py-2 px-3 text-right text-cyan-400">
+                            {(iface.outOctets / (1024 * 1024)).toFixed(1)} MB
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>

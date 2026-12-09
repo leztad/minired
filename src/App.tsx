@@ -225,13 +225,13 @@ export default function App() {
     }
   }, [isNetworkOffline]);
 
-  // General simulator state
+  // General mode & interface state (Real scanning by default)
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
-    return localStorage.getItem('netmonitor_demo_mode') !== 'false';
+    return localStorage.getItem('netmonitor_demo_mode') === 'true';
   });
   const [includeVirtuals, setIncludeVirtuals] = useState<boolean>(true);
   const [subnetSegment, setSubnetSegment] = useState<string>('192.168.1.0/24');
-  const [selectedInterface, setSelectedInterface] = useState<string>('Intel Wi-Fi 6E AX211 @ 802.11ax');
+  const [selectedInterface, setSelectedInterface] = useState<string>('');
   const [serverInterfaces, setServerInterfaces] = useState<any[]>([]);
   const [isHostedInCloud, setIsHostedInCloud] = useState<boolean>(false);
   const [mobileAccessTab, setMobileAccessTab] = useState<'cloud' | 'local'>('cloud');
@@ -275,59 +275,53 @@ export default function App() {
     }
   }, []);
 
-  // Dynamically populated interface config listing real hardware and falling back to virtual / presets
+  // Dynamically populated interface config: real OS adapters first, simulated adapters strictly in Demo mode
   const activeInterfacesList = useMemo(() => {
-    // 1. Simulated physical network adapters representing typical laptop/desktop network cards
-    const simulatedHardwareList = INTERFACES_CONFIG.map(i => {
-      let ip = "192.168.1.55";
-      if (i.name.includes("Wi-Fi") || i.type === "Wi-Fi") {
-        ip = "192.168.100.55";
-      } else if (i.name.includes("Loopback") || i.type === "Virtual") {
-        ip = "172.17.0.55";
-      }
+    const simulatedHardwareList = isDemoMode
+      ? INTERFACES_CONFIG.map(i => {
+          let ip = "192.168.1.55";
+          if (i.name.includes("Wi-Fi") || i.type === "Wi-Fi") {
+            ip = "192.168.100.55";
+          } else if (i.name.includes("Loopback") || i.type === "Virtual") {
+            ip = "172.17.0.55";
+          }
 
-      // Keep dynamic manual laptop IP inside the chosen physical interface context
-      let segments = [...i.segments];
-      if (deviceManualIp) {
-        const trimmed = deviceManualIp.trim();
-        const customSeg = extractSubnetFromIp(trimmed);
-        
-        if (customSeg && !segments.includes(customSeg)) {
-          segments = [customSeg, ...segments];
-        }
-        
-        // Match base segment or first segment
-        const activeSeg = subnetSegment || segments[0];
-        if (customSeg === activeSeg) {
-          ip = trimmed;
-        } else if (segments.includes(customSeg)) {
-          ip = trimmed;
-        }
-      }
+          let segments = [...i.segments];
+          if (deviceManualIp) {
+            const trimmed = deviceManualIp.trim();
+            const customSeg = extractSubnetFromIp(trimmed);
+            if (customSeg && !segments.includes(customSeg)) {
+              segments = [customSeg, ...segments];
+            }
+            const activeSeg = subnetSegment || segments[0];
+            if (customSeg === activeSeg || segments.includes(customSeg)) {
+              ip = trimmed;
+            }
+          }
 
-      return {
-        name: i.name,
-        type: i.type,
-        segments: segments,
-        ip,
-        mac: "84:C8:A0:BB:AB:66",
-        netmask: "255.255.255.0",
-        subnet: segments[0] || "192.168.1.0/24"
-      };
-    });
+          return {
+            name: i.name,
+            type: i.type,
+            segments,
+            ip,
+            mac: "—",
+            netmask: "255.255.255.0",
+            subnet: segments[0] || "192.168.1.0/24"
+          };
+        })
+      : [];
 
-    // 2. Real hosting server interfaces
     const cloudServerList = (serverInterfaces || []).map(i => ({
       name: i.name,
       type: i.type,
-      segments: i.segments,
+      segments: Array.isArray(i.segments) && i.segments.length > 0 ? i.segments : [i.subnet || subnetSegment],
       ip: i.ip,
       mac: i.mac,
       netmask: i.netmask,
       subnet: i.subnet
     }));
 
-    const combined = [...simulatedHardwareList, ...cloudServerList];
+    const combined = [...cloudServerList, ...simulatedHardwareList];
     const uniqueList: any[] = [];
     const seenNames = new Set<string>();
 
@@ -345,7 +339,7 @@ export default function App() {
     }
 
     return uniqueList;
-  }, [serverInterfaces, deviceManualIp, subnetSegment]);
+  }, [serverInterfaces, deviceManualIp, subnetSegment, isDemoMode]);
 
   useEffect(() => {
     const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
@@ -402,19 +396,19 @@ export default function App() {
       .then(data => {
         if (Array.isArray(data) && data.length > 0) {
           setServerInterfaces(data);
-          
-          // Automática detección de segmento de red física activa (priorizando Wi-Fi y LAN con IP real)
-          const physical = data.filter((i: any) => 
-            i.type !== 'Virtual' && 
-            i.ip && 
-            !i.ip.startsWith('127.') && 
+
+          const physical = data.filter((i: any) =>
+            i.type !== 'Virtual' &&
+            i.ip &&
+            !i.ip.startsWith('127.') &&
             !i.ip.startsWith('169.254.')
           );
-          
-          const best = physical.find((i: any) => i.type === 'Wi-Fi') || 
-                       physical.find((i: any) => i.type === 'LAN') || 
-                       physical[0];
-                       
+
+          const best = physical.find((i: any) => i.type === 'Wi-Fi') ||
+                       physical.find((i: any) => i.type === 'LAN') ||
+                       physical[0] ||
+                       data[0];
+
           if (best) {
             setSelectedInterface(best.name);
             if (best.ip) {
@@ -427,10 +421,12 @@ export default function App() {
               addAlert(`Red local detectada: Conectado a la interfaz "${best.originalName || best.name}" (${best.ip}), segmento: ${best.subnet}`, 'success');
             }
           }
+        } else {
+          setServerInterfaces([]);
         }
       })
       .catch(err => {
-        console.warn("Could not load dynamic interfaces, falling back to simulator defaults:", err);
+        console.warn("Could not load OS network interfaces:", err);
       });
   }, [authToken]);
 
@@ -1088,23 +1084,12 @@ export default function App() {
     });
   }, [devices, customNames, customVendors, customLocations, customCredentials, locationName, apiResolutionsCount]);
   
-  // History point database (preload with realistic past records)
-  const [historyData, setHistoryData] = useState<HistoryPoint[]>([
-    { timeLabels: '09:20:00', hostsActivos: 4, latenciaMedia: 48 },
-    { timeLabels: '09:25:00', hostsActivos: 4, latenciaMedia: 52 },
-    { timeLabels: '09:30:00', hostsActivos: 4, latenciaMedia: 51 },
-    { timeLabels: '09:35:00', hostsActivos: 4, latenciaMedia: 55 },
-  ]);
+  // History point records (populated exclusively by real scans / telemetry)
+  const [historyData, setHistoryData] = useState<HistoryPoint[]>([]);
 
-  // Bandwidth simulation states & initial history records
+  // Bandwidth live telemetry & explicit lab generator state
   const [trafficGeneratorActive, setTrafficGeneratorActive] = useState<{ ip: string; profileName: string; durationLeft: number } | null>(null);
-  const [bandwidthHistory, setBandwidthHistory] = useState<{ timeLabels: string; downTotal: number; upTotal: number }[]>([
-    { timeLabels: '16:01:00', downTotal: 65.2, upTotal: 15.4 },
-    { timeLabels: '16:02:00', downTotal: 68.1, upTotal: 16.2 },
-    { timeLabels: '16:03:00', downTotal: 72.4, upTotal: 14.8 },
-    { timeLabels: '16:04:00', downTotal: 66.0, upTotal: 50.8 },
-    { timeLabels: '16:05:00', downTotal: 68.3, upTotal: 51.2 },
-  ]);
+  const [bandwidthHistory, setBandwidthHistory] = useState<{ timeLabels: string; downTotal: number; upTotal: number }[]>([]);
 
   // Selected device for modal diagnostic popup
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
@@ -1450,8 +1435,8 @@ Generado por: RedMonitor Network Diagnostic Tool`;
   // Synchronize interface segments on interface change
   useEffect(() => {
     const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-    let segments = [...currentInterfaceObj.segments];
-    
+    let segments = currentInterfaceObj?.segments ? [...currentInterfaceObj.segments] : [];
+
     // Incorporate manual IP's subnet segment if configured
     if (deviceManualIp) {
       const customSeg = extractSubnetFromIp(deviceManualIp);
@@ -1460,9 +1445,12 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       }
     }
 
-    // Auto sync viewedSegmentFilter state and subnet segment inputs
+    if (segments.length === 0 && subnetSegment) {
+      segments = [subnetSegment];
+    }
+
     setViewedSegmentFilter('all');
-    if (segments.length > 0) {
+    if (segments.length > 0 && currentInterfaceObj) {
       setSubnetSegment(segments[0]);
     }
   }, [selectedInterface, deviceManualIp, activeInterfacesList]);
@@ -1472,9 +1460,8 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     if (loadedProfileId) return; // Prevent overwriting when a saved profile is loaded offline!
 
     const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-    let segments = [...currentInterfaceObj.segments];
-    
-    // Add manual IP segment if configured
+    let segments = currentInterfaceObj?.segments ? [...currentInterfaceObj.segments] : [];
+
     if (deviceManualIp) {
       const customSeg = extractSubnetFromIp(deviceManualIp);
       if (customSeg && !segments.includes(customSeg)) {
@@ -1482,11 +1469,15 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       }
     }
 
-    // Fallback: if the user dynamically entered a custom subnet segment that's not in the default list,
-    // add it as a segment context so it can be initialized and scanned!
     if (subnetSegment && !segments.includes(subnetSegment)) {
       segments = [subnetSegment, ...segments];
     }
+
+    if (segments.length === 0) {
+      segments = ['192.168.1.0/24'];
+    }
+
+    const activeInterfaceName = selectedInterface || currentInterfaceObj?.name || 'Interfaz Local';
 
     let initialPool: Device[] = [];
     segments.forEach(seg => {
@@ -1494,31 +1485,31 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       const subnetPool = Array.from({ length: 254 }, (_, idx) => {
         const i = idx + 1;
         const currentIp = `${base}.${i}`;
-        const isCustomWorkstation = deviceManualIp 
-          ? (currentIp === deviceManualIp.trim()) 
-          : (currentInterfaceObj?.ip ? (currentIp === currentInterfaceObj.ip) : (i === 55));
+        const isCustomWorkstation = deviceManualIp
+          ? currentIp === deviceManualIp.trim()
+          : (currentInterfaceObj?.ip ? currentIp === currentInterfaceObj.ip : (isDemoMode && i === 55));
 
-        let workstationName = 'Laptop de Trabajo (Este PC)';
-        if (selectedInterface.includes('PCIe')) {
+        let workstationName = 'Estación Local (Este PC)';
+        if (activeInterfaceName.includes('PCIe')) {
           workstationName = 'Estación de Trabajo (Este PC)';
-        } else if (selectedInterface.includes('Loopback') || selectedInterface.includes('Virtual')) {
-          workstationName = 'Nodo Docker Host (Este PC)';
+        } else if (activeInterfaceName.includes('Loopback') || activeInterfaceName.includes('Virtual')) {
+          workstationName = 'Nodo Host Virtual (Este PC)';
         }
 
-        const macToUse = isCustomWorkstation 
-          ? (currentInterfaceObj?.mac && currentInterfaceObj.mac !== '00:00:00:00:00:00' ? currentInterfaceObj.mac.toUpperCase() : '84:C8:A0:BB:AB:66') 
+        const realMac = currentInterfaceObj?.mac && currentInterfaceObj.mac !== '00:00:00:00:00:00'
+          ? currentInterfaceObj.mac.toUpperCase()
           : '—';
 
         return {
           id: `host-${base.replace(/\./g, '_')}-${i}`,
           ip: currentIp,
           host: isCustomWorkstation ? workstationName : '—',
-          mac: macToUse,
+          mac: isCustomWorkstation ? realMac : '—',
           ping: null,
           estado: 'No_Escaneado' as const,
           lastChecked: null,
           sensorPing: isCustomWorkstation,
-          interfaz: selectedInterface,
+          interfaz: activeInterfaceName,
           segmento: seg,
         };
       });
@@ -1530,7 +1521,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     setLastScanDone(false);
     setLastScanTimeStr(null);
     setScanDurationSec(null);
-  }, [selectedInterface, subnetSegment, deviceManualIp, activeInterfacesList, loadedProfileId]);
+  }, [selectedInterface, subnetSegment, deviceManualIp, activeInterfacesList, loadedProfileId, isDemoMode]);
 
   // Handle active states if Virtuales changes, ask to scan again
   const handleVirtualsChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1554,37 +1545,30 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     addAlert(`🔌 Perfil offline desconectado. Re-inicializando simulaciones de red activa.`, 'info');
   };
 
-  // Bandwidth Traffic Simulation and Fluctuation loop
+  const prevNetStatsRef = useRef<{ ts: number; rx: number; tx: number } | null>(null);
+
+  // Real OS Bandwidth Telemetry loop (with explicit Demo/Lab support when requested)
   useEffect(() => {
-    // Only fluctuate traffic if a scan has been completed
     if (!lastScanDone || isScanning) return;
 
-    const interval = setInterval(() => {
+    const interval = setInterval(async () => {
       if (isNetworkOffline) {
-        // Force all device listings and rates to 0 while offline is active
-        setDevices(prevDevices => {
-          return prevDevices.map(d => ({
+        setDevices(prevDevices =>
+          prevDevices.map(d => ({
             ...d,
             ping: null,
             estado: 'Caído' as const,
             consumoDownload: 0,
             consumoUpload: 0
-          }));
-        });
+          }))
+        );
         setBandwidthHistory(prevHist => {
-          const now = new Date();
-          const timeStr = now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-          const newPoint = {
-            timeLabels: timeStr,
-            downTotal: 0,
-            upTotal: 0
-          };
-          return [...prevHist, newPoint].slice(-16);
+          const timeStr = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+          return [...prevHist, { timeLabels: timeStr, downTotal: 0, upTotal: 0 }].slice(-16);
         });
         return;
       }
 
-      // 1. Decrement simulation countdown if active
       let activeSim = trafficGeneratorActive;
       if (activeSim) {
         if (activeSim.durationLeft <= 1) {
@@ -1599,7 +1583,64 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         }
       }
 
-      // Profiles metadata
+      // Real mode & no manual lab stress active -> read genuine OS RX/TX byte counters
+      if (!isDemoMode && !activeSim) {
+        try {
+          const res = await apiFetch('/api/tools/net-stats');
+          if (!res.ok) return;
+          const stats = await res.json();
+          const nowTs = Number(stats.timestamp) || Date.now();
+          const rxBytes = Number(stats.totalRxBytes) || 0;
+          const txBytes = Number(stats.totalTxBytes) || 0;
+
+          const prevSample = prevNetStatsRef.current;
+          prevNetStatsRef.current = { ts: nowTs, rx: rxBytes, tx: txBytes };
+
+          let rxMbps = 0;
+          let txMbps = 0;
+          let deltaRxMB = 0;
+          let deltaTxMB = 0;
+
+          if (prevSample && nowTs > prevSample.ts) {
+            const elapsedSec = (nowTs - prevSample.ts) / 1000;
+            const dRx = Math.max(0, rxBytes - prevSample.rx);
+            const dTx = Math.max(0, txBytes - prevSample.tx);
+            rxMbps = Number(((dRx * 8) / elapsedSec / 1_000_000).toFixed(2));
+            txMbps = Number(((dTx * 8) / elapsedSec / 1_000_000).toFixed(2));
+            deltaRxMB = dRx / (1024 * 1024);
+            deltaTxMB = dTx / (1024 * 1024);
+          }
+
+          const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
+          const localHostIp = currentInterfaceObj?.ip || deviceManualIp?.trim() || '';
+
+          if (localHostIp) {
+            setDevices(prevDevices =>
+              prevDevices.map(d => {
+                if (d.ip !== localHostIp || d.estado === 'Caído' || d.estado === 'No_Escaneado') {
+                  return d;
+                }
+                return {
+                  ...d,
+                  consumoDownload: rxMbps,
+                  consumoUpload: txMbps,
+                  totalConsumido: Number(((d.totalConsumido || 0) + deltaRxMB + deltaTxMB).toFixed(2))
+                };
+              })
+            );
+          }
+
+          setBandwidthHistory(prevHist => {
+            const timeStr = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+            return [...prevHist, { timeLabels: timeStr, downTotal: rxMbps, upTotal: txMbps }].slice(-16);
+          });
+        } catch {
+          // Transient polling error ignored
+        }
+        return;
+      }
+
+      // Demo mode or explicit user-triggered lab traffic injector
       const profileData: Record<string, { down: number; up: number; latency: number; name: string }> = {
         streaming_4k: { down: 25.0, up: 1.5, latency: 15, name: 'Streaming 4K' },
         game_download: { down: 88.0, up: 4.2, latency: 85, name: 'Descarga Masiva' },
@@ -1607,7 +1648,6 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         ddos_test: { down: 120.0, up: 110.0, latency: 280, name: 'Stress DDoS' }
       };
 
-      // 2. Fluctuate devices traffic
       let totalDown = 0;
       let totalUp = 0;
 
@@ -1622,43 +1662,30 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           let ping = d.ping;
           let estado = d.estado;
 
-          // Check if this device is being targeted by active speed/stress test
           if (activeSim && d.ip === activeSim.ip) {
             const prof = profileData[activeSim.profileName];
             if (prof) {
-              // Simulated values with tiny fluctuation
               down = Number((prof.down * (0.95 + Math.random() * 0.1)).toFixed(1));
               up = Number((prof.up * (0.95 + Math.random() * 0.1)).toFixed(1));
-              
-              // Heavy traffic affects ping latency and can trigger warnings!
               ping = Math.round(prof.latency + Math.random() * 8);
-              
-              if (down > 50 || up > 30) {
-                estado = 'Advertencia';
-              } else {
-                estado = 'OK';
-              }
+              estado = down > 50 || up > 30 ? 'Advertencia' : 'OK';
             }
-          } else {
-            // Normal fluctuation
-            const baseDown = d.host.includes('PS5') ? 42.8 : 
+          } else if (isDemoMode) {
+            const baseDown = d.host.includes('PS5') ? 42.8 :
                              d.host.includes('Smart-TV') ? 18.5 :
-                             d.host.includes('Este PC') ? 5.6 : 
+                             d.host.includes('Este PC') ? 5.6 :
                              d.host.includes('Docker') ? 2.1 :
                              d.host.includes('NAS') ? 0.8 : 0.5;
 
             const baseUp = d.host.includes('NAS') ? 45.3 :
                            d.host.includes('Docker') ? 3.4 : 0.4;
 
-            // Fluctuate download/upload slightly around bases
             down = Number((baseDown * (0.85 + Math.random() * 0.3)).toFixed(1));
             up = Number((baseUp * (0.85 + Math.random() * 0.3)).toFixed(1));
 
-            // Small floor
             if (down < 0.1) down = 0.1;
             if (up < 0.05) up = 0.05;
 
-            // Restore original presets' status
             if (d.host.includes('PS5')) {
               ping = 120;
               estado = 'Advertencia';
@@ -1674,11 +1701,9 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             }
           }
 
-          // Accumulate consumed MB in real-time
-          const megabits = (down + up) * 4; 
+          const megabits = (down + up) * 4;
           const megabytes = megabits / 8;
-          const currentTotal = d.totalConsumido || 0;
-          const newTotal = Number((currentTotal + megabytes).toFixed(1));
+          const newTotal = Number(((d.totalConsumido || 0) + megabytes).toFixed(1));
 
           totalDown += down;
           totalUp += up;
@@ -1694,22 +1719,14 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         });
       });
 
-      // 3. Update bandwidth history line chart
       setBandwidthHistory(prevHist => {
-        const now = new Date();
-        const timeStr = now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-        const newPoint = {
-          timeLabels: timeStr,
-          downTotal: Number(totalDown.toFixed(1)),
-          upTotal: Number(totalUp.toFixed(1))
-        };
-        return [...prevHist, newPoint].slice(-16); // keep last 16 points
+        const timeStr = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+        return [...prevHist, { timeLabels: timeStr, downTotal: Number(totalDown.toFixed(1)), upTotal: Number(totalUp.toFixed(1)) }].slice(-16);
       });
-
     }, 4000);
 
     return () => clearInterval(interval);
-  }, [lastScanDone, isScanning, trafficGeneratorActive, isNetworkOffline]);
+  }, [lastScanDone, isScanning, trafficGeneratorActive, isNetworkOffline, isDemoMode, activeInterfacesList, selectedInterface, deviceManualIp]);
 
   const handleTriggerTraffic = (ip: string, profile: string) => {
     setTrafficGeneratorActive({
@@ -1723,6 +1740,14 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     setTrafficGeneratorActive(null);
     setDevices(prev => prev.map(d => {
       if (d.estado === 'Caído' || d.estado === 'No_Escaneado') return d;
+      if (!isDemoMode) {
+        return {
+          ...d,
+          consumoDownload: 0,
+          consumoUpload: 0,
+          estado: 'OK'
+        };
+      }
       const isTv = d.ip.endsWith('.38');
       const isPs = d.ip.endsWith('.40');
       const isNas = d.ip.endsWith('.15') || d.host.includes('NAS-Backup');
@@ -1747,22 +1772,22 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       })
       .then(res => (res.ok ? res.json() : null))
       .then(data => {
-        if (data.success) {
-          // Immediately populate state
+        if (data?.success) {
           const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-          const mappedList = manualDevicesList.map((r, idx) => {
+          const ifaceName = selectedInterface || currentInterfaceObj?.name || 'Interfaz Local';
+          const mappedList = manualDevicesList.map((r) => {
             const isGateway = r.ip.endsWith('.1') || r.ip.endsWith('.254') || (r.hostname && (r.hostname.toLowerCase().includes('gateway') || r.hostname.toLowerCase().includes('router')));
-            const isThisPc = r.ip === currentInterfaceObj.ip;
-            
+            const isThisPc = Boolean((currentInterfaceObj?.ip && r.ip === currentInterfaceObj.ip) || (deviceManualIp && r.ip === deviceManualIp.trim()));
+
             let nameLabel = r.hostname || r.vendor || 'Dispositivo LAN';
             const cleanMac = r.mac && r.mac !== '00:00:00:00:00:00' ? r.mac.toUpperCase() : '—';
             const labelLower = nameLabel.toLowerCase();
             if (
-              labelLower.includes('genérico') || 
-              labelLower.includes('generico') || 
-              labelLower.includes('dispositivo lan') || 
-              labelLower.includes('dispositivo de red') || 
-              labelLower.includes('sonda de red') || 
+              labelLower.includes('genérico') ||
+              labelLower.includes('generico') ||
+              labelLower.includes('dispositivo lan') ||
+              labelLower.includes('dispositivo de red') ||
+              labelLower.includes('sonda de red') ||
               nameLabel === '—'
             ) {
               nameLabel = resolveDeviceNameByMac(cleanMac, r.hostname, r.ip);
@@ -1778,18 +1803,18 @@ Generado por: RedMonitor Network Diagnostic Tool`;
               id: `host-${r.ip.replace(/\./g, '_')}`,
               ip: r.ip,
               host: hostNameStr,
-              mac: r.mac && r.mac !== '00:00:00:00:00:00' ? r.mac.toUpperCase() : '—',
-              ping: r.ping || Math.floor(Math.random() * 8) + 1,
+              mac: cleanMac,
+              ping: typeof r.ping === 'number' ? r.ping : null,
               estado: 'OK' as const,
               lastChecked: new Date().toLocaleTimeString(),
               sensorPing: true,
               sensorHttp: isGateway || isThisPc,
-              consumoDownload: isThisPc ? 12.4 : Number((Math.random() * 4).toFixed(1)),
-              consumoUpload: isThisPc ? 3.1 : Number((Math.random() * 0.8).toFixed(1)),
-              totalConsumido: isThisPc ? 1420.5 : Number((30 + Math.random() * 200).toFixed(1)),
-              interfaz: selectedInterface,
+              consumoDownload: 0,
+              consumoUpload: 0,
+              totalConsumido: 0,
+              interfaz: ifaceName,
               segmento: subnetSegment,
-              os: isThisPc ? 'Windows 11 / Intel' : isGateway ? 'RouterOS / Linux' : r.hostname?.toLowerCase().includes('tv') ? 'Tizen OS' : r.hostname?.toLowerCase().includes('camara') || r.hostname?.toLowerCase().includes('cctv') ? 'Embedded Linux' : 'Android/iOS'
+              os: isThisPc ? 'Host Local' : isGateway ? 'Router / Gateway' : undefined
             };
           });
 
@@ -1797,13 +1822,12 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           setIsDemoMode(false);
           setLastScanDone(true);
           setLastScanTimeStr(new Date().toLocaleTimeString());
-          const newSensors = generateSensorsForDevices(mappedList);
-          setSensors(newSensors);
+          setSensors(generateSensorsForDevices(mappedList));
         }
       })
       .catch(err => console.warn("Error autosyncing local probe devices:", err));
     }
-  }, [authToken, selectedInterface, subnetSegment, activeInterfacesList]);
+  }, [authToken, selectedInterface, subnetSegment, activeInterfacesList, deviceManualIp]);
 
   const parseArpOutput = (text: string) => {
     const list: any[] = [];
@@ -1831,7 +1855,6 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         let hostname = "";
         let vendor = "";
 
-        // Check for CSV format
         if (line.includes('"') || line.includes(',')) {
           const parts = line.split(/[",]+/);
           const filteredParts = parts.map(p => p.trim()).filter(p => p.length > 1);
@@ -1850,10 +1873,9 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         if (!hostname) {
           if (ip.endsWith('.1') || ip.endsWith('.254')) {
             hostname = "Gateway Central Ethernet";
-          } else if (ip.endsWith('.55')) {
+          } else if (deviceManualIp && ip === deviceManualIp.trim()) {
             hostname = "Estación Local (Este PC)";
           } else {
-            // Check if IP is video or iot based on resolveVendor
             const inferredBrand = resolveVendorByMac(mac, '', ip);
             if (inferredBrand.toLowerCase().includes('cam') || inferredBrand.toLowerCase().includes('cctv') || inferredBrand.toLowerCase().includes('dahua') || inferredBrand.toLowerCase().includes('hikvision')) {
               hostname = `Cámara CCTV Grabadora IP ${ip.split('.').pop()}`;
@@ -1868,7 +1890,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             ip,
             mac,
             estado: 'OK',
-            ping: Math.floor(Math.random() * 8) + 1,
+            ping: null,
             vendor: vendor || 'Dispositivo LAN',
             hostname: hostname
           });
@@ -1888,20 +1910,21 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     .then(data => {
       if (data.success) {
         addAlert(`🔌 ¡Sonda local sincronizada! Se cargaron ${data.count} dispositivos reales conectados en tu misma red local.`, 'success');
-        
+
         const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-        const mappedList = devicesToUpload.map((r, idx) => {
+        const ifaceName = selectedInterface || currentInterfaceObj?.name || 'Interfaz Local';
+        const mappedList = devicesToUpload.map((r) => {
           const isGateway = r.ip.endsWith('.1') || r.ip.endsWith('.254') || (r.hostname && (r.hostname.toLowerCase().includes('gateway') || r.hostname.toLowerCase().includes('router')));
-          const isThisPc = r.ip === currentInterfaceObj.ip;
-          
+          const isThisPc = Boolean((currentInterfaceObj?.ip && r.ip === currentInterfaceObj.ip) || (deviceManualIp && r.ip === deviceManualIp.trim()));
+
           let nameLabel = r.hostname || r.vendor || 'Dispositivo LAN';
           const labelLower = nameLabel.toLowerCase();
           if (
-            labelLower.includes('genérico') || 
-            labelLower.includes('generico') || 
-            labelLower.includes('dispositivo lan') || 
-            labelLower.includes('dispositivo de red') || 
-            labelLower.includes('sonda de red') || 
+            labelLower.includes('genérico') ||
+            labelLower.includes('generico') ||
+            labelLower.includes('dispositivo lan') ||
+            labelLower.includes('dispositivo de red') ||
+            labelLower.includes('sonda de red') ||
             nameLabel === '—'
           ) {
             nameLabel = resolveDeviceNameByMac(r.mac, r.hostname, r.ip);
@@ -1918,53 +1941,52 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             ip: r.ip,
             host: hostNameStr,
             mac: r.mac && r.mac !== '00:00:00:00:00:00' ? r.mac.toUpperCase() : '—',
-            ping: r.ping || Math.floor(Math.random() * 8) + 1,
+            ping: typeof r.ping === 'number' ? r.ping : null,
             estado: 'OK' as const,
             lastChecked: new Date().toLocaleTimeString(),
             sensorPing: true,
             sensorHttp: isGateway || isThisPc,
-            consumoDownload: isThisPc ? 12.4 : Number((Math.random() * 4).toFixed(1)),
-            consumoUpload: isThisPc ? 3.1 : Number((Math.random() * 0.8).toFixed(1)),
-            totalConsumido: isThisPc ? 1420.5 : Number((30 + Math.random() * 200).toFixed(1)),
-            interfaz: selectedInterface,
+            consumoDownload: 0,
+            consumoUpload: 0,
+            totalConsumido: 0,
+            interfaz: ifaceName,
             segmento: subnetSegment,
-            os: isThisPc ? 'Windows 11 / Intel' : isGateway ? 'RouterOS / Linux' : r.hostname?.toLowerCase().includes('tv') ? 'Tizen OS' : r.hostname?.toLowerCase().includes('camara') || r.hostname?.toLowerCase().includes('cctv') ? 'Embedded Linux' : 'Android/iOS'
+            os: isThisPc ? 'Host Local' : isGateway ? 'Router / Gateway' : undefined
           };
         });
 
-        // Prepend workstation device if missing
-        if (!mappedList.some(d => d.ip === currentInterfaceObj.ip)) {
+        const localPcIp = currentInterfaceObj?.ip || deviceManualIp?.trim();
+        if (localPcIp && !mappedList.some(d => d.ip === localPcIp)) {
           mappedList.unshift({
-            id: `host-${currentInterfaceObj.ip.replace(/\./g, '_')}`,
-            ip: currentInterfaceObj.ip,
-            host: `Este PC (Laptop de Trabajo)`,
-            mac: currentInterfaceObj.mac,
+            id: `host-${localPcIp.replace(/\./g, '_')}`,
+            ip: localPcIp,
+            host: `Este PC (Host Local)`,
+            mac: currentInterfaceObj?.mac || '—',
             ping: 1,
             estado: 'OK' as const,
             lastChecked: new Date().toLocaleTimeString(),
             sensorPing: true,
             sensorHttp: true,
-            consumoDownload: 14.5,
-            consumoUpload: 4.2,
-            totalConsumido: 2150.0,
-            interfaz: selectedInterface,
+            consumoDownload: 0,
+            consumoUpload: 0,
+            totalConsumido: 0,
+            interfaz: ifaceName,
             segmento: subnetSegment,
-            os: 'Windows 11 / Intel Core'
+            os: 'Host Local'
           });
         }
 
         setDevices(mappedList);
-        setIsDemoMode(false); // Disable demo to lock in real mode!
+        setIsDemoMode(false);
         localStorage.setItem('netmonitor_demo_mode', 'false');
         setLastScanDone(true);
         setLastScanTimeStr(new Date().toLocaleTimeString());
-        
-        const newSensors = generateSensorsForDevices(mappedList);
-        setSensors(newSensors);
-        
+
+        setSensors(generateSensorsForDevices(mappedList));
+
         setManualDevicesList(devicesToUpload);
         localStorage.setItem('netmonitor_manual_devices', JSON.stringify(devicesToUpload));
-        
+
         setIsLocalHelpModalOpen(false);
       } else {
         addAlert("Error al sincronizar dispositivos de la sonda local.", "error");
@@ -1981,7 +2003,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     .then(res => res.json())
     .then(data => {
       if (data.success) {
-        addAlert("🔌 Sonda física desconectada: Reestablecido los valores simulados predeterminados.", "info");
+        addAlert("🔌 Sonda física desconectada: Lista de dispositivos sincronizados limpiada.", "info");
         setManualDevicesList([]);
         localStorage.removeItem('netmonitor_manual_devices');
         setDevices([]);
@@ -1992,25 +2014,27 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     });
   };
 
-  // Perform Network Scan Simulation (supporting multi-segment sequential scan of all configured subnets)
+  // Perform Network Scan (Real ARP + Browser Probing by default; Presets strictly in Demo Mode)
   const handleStartScan = () => {
     if (isScanning) return;
     if (isNetworkOffline) {
       addAlert("⚠️ ERROR DE INTERFAZ FÍSICA: El adaptador de red seleccionado reporta cable desconectado o Wi-Fi apagado. Conecta tu red física para poder realizar barridos.", "error");
       return;
     }
+    const scanStartMs = performance.now();
     setIsScanning(true);
     setScanProgress(0);
     setScannedIndex(0);
     setActiveView('vista_general');
 
     const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-    const segmentsToScan = scanAllSegments ? currentInterfaceObj.segments : [subnetSegment];
+    const ifaceSegments = currentInterfaceObj?.segments?.length ? currentInterfaceObj.segments : [subnetSegment];
+    const segmentsToScan = scanAllSegments ? ifaceSegments : [subnetSegment];
+    const activeInterfaceName = selectedInterface || currentInterfaceObj?.name || 'Interfaz Local';
 
-    // Generate final target pools for all selected segments with custom manual IP overrides
     const finalTargetsMap: Record<string, Device[]> = {};
     segmentsToScan.forEach(seg => {
-      const rawTargets = generateFullSubnet(seg, includeVirtuals, selectedInterface, isDemoMode);
+      const rawTargets = generateFullSubnet(seg, includeVirtuals, activeInterfaceName, isDemoMode);
       if (deviceManualIp) {
         const trimmedManualIp = deviceManualIp.trim();
         const manualSubnet = extractSubnetFromIp(trimmedManualIp);
@@ -2019,28 +2043,31 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         if (isIpInThisSegment) {
           finalTargetsMap[seg] = rawTargets.map(d => {
             if (d.ip === trimmedManualIp) {
-              let workstationName = 'Laptop de Trabajo (Este PC)';
-              if (selectedInterface.includes('PCIe')) {
+              let workstationName = 'Estación Local (Este PC)';
+              if (activeInterfaceName.includes('PCIe')) {
                 workstationName = 'Estación de Trabajo (Este PC)';
-              } else if (selectedInterface.includes('Loopback') || selectedInterface.includes('Virtual')) {
-                workstationName = 'Nodo Docker Host (Este PC)';
+              } else if (activeInterfaceName.includes('Loopback') || activeInterfaceName.includes('Virtual')) {
+                workstationName = 'Nodo Host Virtual (Este PC)';
               }
+
+              const realMac = currentInterfaceObj?.mac && currentInterfaceObj.mac !== '00:00:00:00:00:00'
+                ? currentInterfaceObj.mac.toUpperCase()
+                : '—';
 
               return {
                 ...d,
                 host: workstationName,
-                mac: '84:C8:A0:BB:AB:66',
-                ping: 3,
+                mac: realMac,
+                ping: 1,
                 estado: 'OK' as const,
                 sensorPing: true,
-                consumoDownload: 8.5,
-                consumoUpload: 2.1,
-                totalConsumido: 1120.0
+                consumoDownload: isDemoMode ? 8.5 : 0,
+                consumoUpload: isDemoMode ? 2.1 : 0,
+                totalConsumido: isDemoMode ? 1120.0 : 0
               };
             }
-            // Clear default .55 preset to prevent duplicates
             const parts = d.ip.split('.');
-            if (parts[3] === '55' && d.ip !== trimmedManualIp) {
+            if (parts[3] === '55' && d.ip !== trimmedManualIp && !isDemoMode) {
               return {
                 ...d,
                 host: '—',
@@ -2056,7 +2083,6 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             return d;
           });
         } else {
-          // If in a different segment, clean out accidental presets matching 'Este PC'
           finalTargetsMap[seg] = rawTargets.map(d => {
             if (d.host.includes('(Este PC)')) {
               return {
@@ -2079,52 +2105,20 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       }
     });
 
-    // Pre-populate devices in state with 'No_Escaneado' status so they are found and updated dynamically, preserving previously discovered devices
-    setDevices(prev => {
-      let nextPool = [...prev];
-      segmentsToScan.forEach(seg => {
-        const currentTargets = finalTargetsMap[seg];
-        if (currentTargets) {
-          currentTargets.forEach(t => {
-            const idx = nextPool.findIndex(d => d.ip === t.ip);
-            if (idx !== -1) {
-              nextPool[idx] = {
-                ...nextPool[idx],
-                ...t,
-                estado: 'No_Escaneado' as const,
-                ping: null,
-                lastChecked: null,
-                sensorPing: false,
-              };
-            } else {
-              nextPool.push({
-                ...t,
-                estado: 'No_Escaneado' as const,
-                ping: null,
-                lastChecked: null,
-                sensorPing: false,
-              });
-            }
-          });
-        }
-      });
-      return nextPool;
-    });
-
     let realHosts: any[] = [];
+    const discoveredRealMap = new Map<string, Device>();
+    let currentDevicesList: Device[] = [];
 
-    // Unified merger to ensure any discovered real device is NEVER discarded and immediately appears in table/map
-    const mergeDiscoveredDevices = (discoveredList: any[], source = 'Sonda ARP') => {
+    const mergeDiscoveredDevices = (discoveredList: any[], _source = 'Sonda ARP') => {
       if (!Array.isArray(discoveredList) || discoveredList.length === 0) return;
       const validList = discoveredList.filter(r => r && r.ip);
       if (validList.length === 0) return;
 
       const nowTime = new Date().toLocaleTimeString();
 
-      // Ensure any detected subnets are registered in currentInterfaceObj.segments
       validList.forEach(r => {
         const rSub = extractSubnetFromIp(r.ip);
-        if (rSub && !currentInterfaceObj.segments.includes(rSub)) {
+        if (rSub && currentInterfaceObj?.segments && !currentInterfaceObj.segments.includes(rSub)) {
           currentInterfaceObj.segments.push(rSub);
         }
       });
@@ -2135,16 +2129,16 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           const rSubnet = extractSubnetFromIp(r.ip);
           const macToUse = r.mac && r.mac !== '00:00:00:00:00:00' ? r.mac.toUpperCase() : '—';
           const isGateway = r.ip.endsWith('.1') || r.ip.endsWith('.254') || (r.hostname && (r.hostname.toLowerCase().includes('gateway') || r.hostname.toLowerCase().includes('router')));
-          const isThisPc = r.ip === currentInterfaceObj.ip || r.ip === deviceManualIp;
+          const isThisPc = Boolean((currentInterfaceObj?.ip && r.ip === currentInterfaceObj.ip) || (deviceManualIp && r.ip === deviceManualIp.trim()));
 
           let nameLabel = r.hostname || r.vendor || 'Dispositivo LAN';
           const labelLower = nameLabel.toLowerCase();
           if (
-            labelLower.includes('genérico') || 
-            labelLower.includes('generico') || 
-            labelLower.includes('dispositivo lan') || 
-            labelLower.includes('dispositivo de red') || 
-            labelLower.includes('sonda de red') || 
+            labelLower.includes('genérico') ||
+            labelLower.includes('generico') ||
+            labelLower.includes('dispositivo lan') ||
+            labelLower.includes('dispositivo de red') ||
+            labelLower.includes('sonda de red') ||
             nameLabel === '—'
           ) {
             nameLabel = resolveDeviceNameByMac(macToUse, r.hostname, r.ip);
@@ -2161,19 +2155,21 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             ip: r.ip,
             host: hostNameStr,
             mac: macToUse,
-            ping: r.ping || 4,
+            ping: typeof r.ping === 'number' ? r.ping : (isThisPc ? 1 : null),
             estado: 'OK',
             lastChecked: nowTime,
             sensorPing: true,
             sensorHttp: isGateway || isThisPc,
-            consumoDownload: isThisPc ? 8.5 : Number((Math.random() * 5).toFixed(1)),
-            consumoUpload: isThisPc ? 2.1 : Number((Math.random() * 1).toFixed(1)),
-            totalConsumido: isThisPc ? 1120.0 : Number((50 + Math.random() * 300).toFixed(1)),
-            interfaz: selectedInterface,
+            consumoDownload: isDemoMode ? (isThisPc ? 8.5 : Number((Math.random() * 5).toFixed(1))) : 0,
+            consumoUpload: isDemoMode ? (isThisPc ? 2.1 : Number((Math.random() * 1).toFixed(1))) : 0,
+            totalConsumido: isDemoMode ? (isThisPc ? 1120.0 : Number((50 + Math.random() * 300).toFixed(1))) : 0,
+            interfaz: activeInterfaceName,
             segmento: rSubnet,
             vendor: r.vendor,
             serialNumber: r.serialNumber
           };
+
+          discoveredRealMap.set(r.ip, updatedDevice);
 
           const idx = nextPool.findIndex(d => d.ip === r.ip);
           if (idx !== -1) {
@@ -2204,7 +2200,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       });
     };
 
-    // 1. Pass active subnet to backend to sweep ARP table
+    // 1. Pass active subnet to backend to sweep ARP table & ICMP
     apiFetch(`/api/scan-real-arp?subnet=${encodeURIComponent(subnetSegment)}&isCloud=${isHostedInCloud}&speed=${scanSpeed}&demo=${isDemoMode}`)
       .then(res => res.json())
       .then(data => {
@@ -2213,22 +2209,22 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           if (realHosts.length > 0) {
             if (data.detectedBase) {
               const detectedSubnet = `${data.detectedBase}.0/24`;
-              if (detectedSubnet !== subnetSegment && !currentInterfaceObj.segments.includes(detectedSubnet)) {
+              if (detectedSubnet !== subnetSegment && currentInterfaceObj?.segments && !currentInterfaceObj.segments.includes(detectedSubnet)) {
                 currentInterfaceObj.segments.push(detectedSubnet);
                 setSubnetSegment(detectedSubnet);
               }
             }
             mergeDiscoveredDevices(realHosts, 'Sonda ARP del Sistema');
-            addAlert(`Sonda ARP física completada: Se encontraron ${realHosts.length} dispositivos reales conectados en tu misma red local.`, 'success');
+            addAlert(`Sonda ARP física completada: Se encontraron ${realHosts.length} dispositivos reales conectados en la red.`, 'success');
           }
         }
       })
       .catch(err => {
-        console.warn("ARP real host scanner skipped (sandboxed background controller active):", err);
+        console.warn("ARP real host scanner failed or unavailable:", err);
       });
 
-    // 2. Direct browser-side LAN probing in parallel to discover responsive devices directly from the user's browser
-    scanLocalSubnetFromBrowser(subnetSegment, deviceManualIp || currentInterfaceObj.ip, (scanned, total, found) => {
+    // 2. Direct browser-side LAN probing in parallel
+    scanLocalSubnetFromBrowser(subnetSegment, deviceManualIp || currentInterfaceObj?.ip || '', (_scanned, _total, found) => {
       if (found.length > 0) {
         mergeDiscoveredDevices(found, 'Sonda LAN del Navegador');
       }
@@ -2238,12 +2234,11 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       }
     }).catch(() => {});
 
-    addAlert(`Iniciando escaneo secuencial ICMP en ${segmentsToScan.length} segmento(s) registrado(s) para ${selectedInterface}...`, 'info');
+    addAlert(`Iniciando escaneo real en ${segmentsToScan.length} segmento(s) para ${activeInterfaceName}...`, 'info');
 
     let segmentIndex = 0;
     let stepCount = 0;
 
-    // Determine scanning durations based on selected speed
     let totalDurationMs = 2200;
     let totalStepsPerSegment = 24;
     if (scanSpeed === 'ultra') {
@@ -2260,8 +2255,6 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     const totalSteps = totalStepsPerSegment * segmentsToScan.length;
     const intervalStep = Math.max(15, Math.round(totalDurationMs / totalSteps));
 
-    // Maintain a local mutable copy of devices to prevent stale closure delays and ensure synchronous frame-perfect updates
-    let currentDevicesList: Device[] = [];
     setDevices(prev => {
       let nextPool = [...prev];
       segmentsToScan.forEach(seg => {
@@ -2306,19 +2299,20 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       setScanProgress(overallPercent);
       setScannedIndex(itemsScannedCount);
 
-      // Smooth real-time update: gradually transition devices from 'No_Escaneado' to their scanned state
       const currentTargets = finalTargetsMap[currentSegment];
       if (currentTargets) {
         currentTargets.forEach(t => {
-          const parts = t.ip.split('.');
+          const discoveredReal = discoveredRealMap.get(t.ip);
+          const resolvedTarget = discoveredReal || t;
+          const parts = resolvedTarget.ip.split('.');
           const lastOctet = parseInt(parts[3] || '0', 10);
-          const isScanned = lastOctet <= itemsScannedCount;
+          const isScanned = Boolean(discoveredReal) || lastOctet <= itemsScannedCount;
 
-          const idx = currentDevicesList.findIndex(d => d.ip === t.ip);
+          const idx = currentDevicesList.findIndex(d => d.ip === resolvedTarget.ip);
           if (isScanned) {
             const updatedDev = {
-              ...t,
-              lastChecked: new Date().toLocaleTimeString(),
+              ...resolvedTarget,
+              lastChecked: resolvedTarget.lastChecked || new Date().toLocaleTimeString(),
             };
             if (idx !== -1) {
               currentDevicesList[idx] = updatedDev;
@@ -2326,7 +2320,6 @@ Generado por: RedMonitor Network Diagnostic Tool`;
               currentDevicesList.push(updatedDev);
             }
           } else {
-            // Ensure it remains 'No_Escaneado' until the scan sweeps past its IP
             const deviceNoScan = {
               ...t,
               estado: 'No_Escaneado' as const,
@@ -2346,12 +2339,10 @@ Generado por: RedMonitor Network Diagnostic Tool`;
         });
       }
 
-      // Throttle intermediate device updates to avoid freezing the UI thread
       if (stepCount % 3 === 0 || stepCount >= totalSteps) {
         setDevices([...currentDevicesList]);
       }
 
-      // Advance to the next configured segment if step reached threshold
       if (stepCount % totalStepsPerSegment === 0) {
         segmentIndex = Math.min(segmentsToScan.length - 1, segmentIndex + 1);
       }
@@ -2366,55 +2357,48 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           hour: '2-digit', minute: '2-digit', second: '2-digit',
           hour12: false
         });
-        let baseDuration = 1.2;
-        if (scanSpeed === 'ultra') {
-          baseDuration = 0.4;
-        } else if (scanSpeed === 'fast') {
-          baseDuration = 0.8;
-        } else {
-          baseDuration = 1.8;
-        }
-        const duration = Number((baseDuration + Math.random() * 0.2).toFixed(1));
+        const duration = Number(Math.max(0.1, (performance.now() - scanStartMs) / 1000).toFixed(1));
 
-        // Calculate and set the final state cleanly
         segmentsToScan.forEach(seg => {
           const currentTargets = finalTargetsMap[seg];
           if (currentTargets) {
             currentTargets.forEach(t => {
-              const idx = currentDevicesList.findIndex(d => d.ip === t.ip);
+              const resolvedTarget = discoveredRealMap.get(t.ip) || t;
+              const idx = currentDevicesList.findIndex(d => d.ip === resolvedTarget.ip);
+              const finalizedDev = {
+                ...resolvedTarget,
+                lastChecked: resolvedTarget.lastChecked || now.toLocaleTimeString(),
+              };
               if (idx !== -1) {
-                currentDevicesList[idx] = {
-                  ...t,
-                  lastChecked: now.toLocaleTimeString(),
-                };
+                currentDevicesList[idx] = finalizedDev;
               } else {
-                currentDevicesList.push({
-                  ...t,
-                  lastChecked: now.toLocaleTimeString(),
-                });
+                currentDevicesList.push(finalizedDev);
               }
             });
           }
         });
 
-        // Overlay real host ARP results if retrieved!
-        if (realHosts && realHosts.length > 0) {
-          mergeDiscoveredDevices(realHosts, 'Sonda ARP');
-        }
+        discoveredRealMap.forEach((dev) => {
+          const idx = currentDevicesList.findIndex(d => d.ip === dev.ip);
+          if (idx !== -1) {
+            currentDevicesList[idx] = dev;
+          } else {
+            currentDevicesList.push(dev);
+          }
+        });
 
-        // Apply all state changes atomically in the same frame
         setDevices([...currentDevicesList]);
 
         const generatedSensors = generateSensorsForDevices(currentDevicesList);
         setSensors(generatedSensors);
 
-        const activeHostsFiltered = currentDevicesList.filter(d => 
-          (d.estado === 'OK' || d.estado === 'Advertencia') && 
+        const activeHostsFiltered = currentDevicesList.filter(d =>
+          (d.estado === 'OK' || d.estado === 'Advertencia') &&
           segmentsToScan.includes(d.segmento || '')
         );
         const liveHostsCount = activeHostsFiltered.length;
 
-        addAlert(`Sonda ICMP concluida en ${duration}s. Se encontraron ${liveHostsCount} hosts activos en ${segmentsToScan.length} subredes.`, 'success');
+        addAlert(`Sonda concluida en ${duration}s. Se encontraron ${liveHostsCount} hosts activos en ${segmentsToScan.length} subred(es).`, 'success');
 
         setLastScanTimeStr(scanTimeStr);
         setScanDurationSec(duration);
@@ -2424,7 +2408,6 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           setShowPostScanLocationModal(true);
         }
 
-        // Latency aggregates
         const validPings = activeHostsFiltered.filter(d => d.ping !== null).map(d => d.ping as number);
         const avgPing = validPings.length > 0 ? Math.round(validPings.reduce((a, b) => a + b, 0) / validPings.length) : 0;
 
@@ -2450,45 +2433,50 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     }
     setScanProgress(100);
     setScannedIndex(254);
-    
+
     const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-    const segmentsToScan = scanAllSegments ? currentInterfaceObj.segments : [subnetSegment];
-    
+    const ifaceSegments = currentInterfaceObj?.segments?.length ? currentInterfaceObj.segments : [subnetSegment];
+    const segmentsToScan = scanAllSegments ? ifaceSegments : [subnetSegment];
+    const activeInterfaceName = selectedInterface || currentInterfaceObj?.name || 'Interfaz Local';
+
     setDevices(prev => {
       const nextPool = [...prev];
       segmentsToScan.forEach(seg => {
-        const rawTargets = generateFullSubnet(seg, includeVirtuals, selectedInterface, isDemoMode);
-        
+        const rawTargets = generateFullSubnet(seg, includeVirtuals, activeInterfaceName, isDemoMode);
+
         if (deviceManualIp) {
           const trimmedManualIp = deviceManualIp.trim();
           const manualSubnet = extractSubnetFromIp(trimmedManualIp);
           const isIpInThisSegment = seg === manualSubnet;
-          
+
           if (isIpInThisSegment) {
             rawTargets.forEach((d, idx_t) => {
               if (d.ip === trimmedManualIp) {
-                let workstationName = 'Laptop de Trabajo (Este PC)';
-                if (selectedInterface.includes('PCIe')) {
+                let workstationName = 'Estación Local (Este PC)';
+                if (activeInterfaceName.includes('PCIe')) {
                   workstationName = 'Estación de Trabajo (Este PC)';
-                } else if (selectedInterface.includes('Loopback') || selectedInterface.includes('Virtual')) {
-                  workstationName = 'Nodo Docker Host (Este PC)';
+                } else if (activeInterfaceName.includes('Loopback') || activeInterfaceName.includes('Virtual')) {
+                  workstationName = 'Nodo Host Virtual (Este PC)';
                 }
+                const realMac = currentInterfaceObj?.mac && currentInterfaceObj.mac !== '00:00:00:00:00:00'
+                  ? currentInterfaceObj.mac.toUpperCase()
+                  : '—';
                 rawTargets[idx_t] = {
                   ...d,
                   host: workstationName,
-                  mac: '84:C8:A0:BB:AB:66',
-                  ping: 3,
+                  mac: realMac,
+                  ping: 1,
                   estado: 'OK' as const,
                   sensorPing: true,
-                  consumoDownload: 8.5,
-                  consumoUpload: 2.1,
-                  totalConsumido: 1120.0,
-                  interfaz: selectedInterface,
+                  consumoDownload: isDemoMode ? 8.5 : 0,
+                  consumoUpload: isDemoMode ? 2.1 : 0,
+                  totalConsumido: isDemoMode ? 1120.0 : 0,
+                  interfaz: activeInterfaceName,
                   segmento: seg
                 };
               } else {
                 const parts = d.ip.split('.');
-                if (parts[3] === '55' && d.ip !== trimmedManualIp) {
+                if (parts[3] === '55' && d.ip !== trimmedManualIp && !isDemoMode) {
                   rawTargets[idx_t] = {
                     ...d,
                     host: '—',
@@ -2499,7 +2487,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                     consumoDownload: 0,
                     consumoUpload: 0,
                     totalConsumido: 0,
-                    interfaz: selectedInterface,
+                    interfaz: activeInterfaceName,
                     segmento: seg
                   };
                 }
@@ -2507,9 +2495,13 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             });
           }
         }
-        
+
         rawTargets.forEach(t => {
           const idx = nextPool.findIndex(d => d.ip === t.ip);
+          // Preserve already discovered live hosts during this scan
+          if (idx !== -1 && (nextPool[idx].estado === 'OK' || nextPool[idx].estado === 'Advertencia')) {
+            return;
+          }
           const deviceObj = {
             ...t,
             lastChecked: new Date().toLocaleTimeString(),
@@ -2521,31 +2513,30 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           }
         });
       });
-      
-      const generatedSensors = generateSensorsForDevices(nextPool);
-      setSensors(generatedSensors);
-      
+
+      setSensors(generateSensorsForDevices(nextPool));
+
       const now = new Date();
       const scanTimeStr = now.toLocaleString('es-ES', {
         day: '2-digit', month: '2-digit', year: 'numeric',
         hour: '2-digit', minute: '2-digit', second: '2-digit',
         hour12: false
       });
-      
-      const activeHostsFiltered = nextPool.filter(d => 
-        (d.estado === 'OK' || d.estado === 'Advertencia') && 
+
+      const activeHostsFiltered = nextPool.filter(d =>
+        (d.estado === 'OK' || d.estado === 'Advertencia') &&
         segmentsToScan.includes(d.segmento || '')
       );
       const liveHostsCount = activeHostsFiltered.length;
-      
+
       setLastScanTimeStr(scanTimeStr);
       setScanDurationSec(0.2);
       setLastScanDone(true);
       setIsScanning(false);
-      
+
       const validPings = activeHostsFiltered.filter(d => d.ping !== null).map(d => d.ping as number);
       const avgPing = validPings.length > 0 ? Math.round(validPings.reduce((a, b) => a + b, 0) / validPings.length) : 0;
-      
+
       setHistoryData(hPrev => [
         ...hPrev,
         {
@@ -2554,11 +2545,11 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           latenciaMedia: avgPing
         }
       ].slice(-8));
-      
+
       return nextPool;
     });
-    
-    addAlert("⚡ Escaneo acelerado e inyectado con éxito.", "success");
+
+    addAlert("⚡ Escaneo finalizado con los resultados disponibles.", "success");
   };
 
   // Preset Segment scan autofills with real-time hardware dynamic detection
@@ -2658,7 +2649,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
   const mapDevices = useMemo(() => {
     if (viewedSegmentFilter === 'all') {
       const activeObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-      const primarySeg = activeObj.segments[0] || subnetSegment;
+      const primarySeg = activeObj?.segments?.[0] || subnetSegment;
       return processedDevices.filter(d => d.segmento === primarySeg);
     }
     return processedDevices.filter(d => d.segmento === viewedSegmentFilter);
@@ -2708,9 +2699,8 @@ Generado por: RedMonitor Network Diagnostic Tool`;
   // Dynamic workstation IP properties based on the active segment or interface
   const activeWorkstationInfo = useMemo(() => {
     const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-    
-    // Build dynamic array of segments including any custom manual IP segment
-    let segments = [...currentInterfaceObj.segments];
+
+    let segments = currentInterfaceObj?.segments ? [...currentInterfaceObj.segments] : [];
     if (deviceManualIp) {
       const customSeg = extractSubnetFromIp(deviceManualIp);
       if (customSeg && !segments.includes(customSeg)) {
@@ -2718,28 +2708,19 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       }
     }
 
-    // Determine which segment is active
     let seg = viewedSegmentFilter !== 'all' ? viewedSegmentFilter : subnetSegment;
-    // If we have viewedSegmentFilter set to 'all' and subnetSegment isn't in this interface (including manual segment),
-    // let's grab the first segment of the interface to keep it aligned!
-    if (viewedSegmentFilter === 'all' && !segments.includes(seg)) {
+    if (viewedSegmentFilter === 'all' && segments.length > 0 && !segments.includes(seg)) {
       seg = segments[0] || '192.168.1.0/24';
     }
 
     const base = seg.replace(/\.0\/24$/, '').replace(/\.0\/16$/, '');
-    
-    // Use manual IP if provided; fallback to the real interface IP or simulated .55 IP
-    let localIp = currentInterfaceObj.ip || `${base}.55`;
+
+    let localIp = currentInterfaceObj?.ip || (isDemoMode ? `${base}.55` : 'No detectada');
     if (deviceManualIp) {
       const trimmed = deviceManualIp.trim();
       const customSeg = extractSubnetFromIp(trimmed);
-      if (customSeg === seg) {
+      if (customSeg === seg || trimmed.split('.').length === 4) {
         localIp = trimmed;
-      } else {
-        const parts = trimmed.split('.');
-        if (parts.length === 4) {
-          localIp = trimmed;
-        }
       }
     }
 
@@ -2751,14 +2732,14 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       gateway,
       subnet
     };
-  }, [viewedSegmentFilter, selectedInterface, subnetSegment, deviceManualIp, activeInterfacesList]);
+  }, [viewedSegmentFilter, selectedInterface, subnetSegment, deviceManualIp, activeInterfacesList, isDemoMode]);
 
   const handleSaveCustomIp = () => {
     const rawVal = tempIpVal.trim();
     if (!rawVal) {
       setDeviceManualIp('');
       localStorage.removeItem('netmonitor_manual_ip');
-      addAlert('Se restablecieron los valores de simulación por defecto.', 'info');
+      addAlert('Se limpió la IP manual. Se utilizará la detección de interfaz del sistema.', 'info');
       setIsEditingRealIp(false);
       return;
     }
@@ -2773,16 +2754,14 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     localStorage.setItem('netmonitor_manual_ip', rawVal);
     setIsEditingRealIp(false);
 
-    // Prompt user to perform scan to refresh the active nodes with the new IP mappings
     const detectedSegment = extractSubnetFromIp(rawVal);
     if (detectedSegment) {
       setSubnetSegment(detectedSegment);
-      // Automatically switch to the physical Wi-Fi or first simulated interface to reflect the IP
-      if (!selectedInterface.includes("Intel Wi-Fi") && !selectedInterface.includes("Realtek")) {
-        setSelectedInterface("Intel Wi-Fi 6E AX211 @ 802.11ax");
+      if (activeInterfacesList.length > 0 && !selectedInterface) {
+        setSelectedInterface(activeInterfacesList[0].name);
       }
     }
-    addAlert(`IP real de tu portátil guardada: ${rawVal}. Sincronizando interfaz al segmento local: ${detectedSegment || 'Auto'}. ¡Pulsa "Escanear ahora" para barrer el segmento real!`, 'success');
+    addAlert(`IP real guardada: ${rawVal}. Sincronizando segmento local: ${detectedSegment || 'Auto'}. Pulsa "Escanear ahora" para barrer el segmento real.`, 'success');
   };
 
   const copyCellUrl = () => {
@@ -2942,7 +2921,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           <div className="flex items-center gap-2 flex-wrap md:flex-nowrap">
             <div className="flex items-center gap-1.5 font-sans">
               <span className="text-slate-500 font-medium">Interfaz</span>
-              <select 
+              <select
                 value={selectedInterface}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -2955,11 +2934,15 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                 }}
                 className="bg-slate-950 text-slate-200 border border-slate-800/50 rounded-xs px-2 py-1 text-[11px] focus:outline-hidden focus:border-cyan-500 font-medium"
               >
-                {activeInterfacesList.map(i => (
-                  <option key={i.name} value={i.name}>
-                    {i.name}
-                  </option>
-                ))}
+                {activeInterfacesList.length === 0 ? (
+                  <option value="">Sin interfaces detectadas</option>
+                ) : (
+                  activeInterfacesList.map(i => (
+                    <option key={i.name} value={i.name}>
+                      {i.name}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -3019,11 +3002,11 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                   >
                     {activeWorkstationInfo.localIp}
                     <span className={`text-[8px] px-1 py-0.5 rounded font-sans font-normal border ${
-                      deviceManualIp 
-                        ? 'text-emerald-400 bg-emerald-950/40 border-emerald-900/30' 
+                      deviceManualIp || !isDemoMode
+                        ? 'text-emerald-400 bg-emerald-950/40 border-emerald-900/30'
                         : 'text-amber-400 bg-amber-950/40 border-amber-900/30 font-bold animate-pulse'
                     }`}>
-                      {deviceManualIp ? 'Propia' : 'Simulada (Clic para cambiar)'}
+                      {deviceManualIp ? 'Propia' : isDemoMode ? 'Simulada (Clic para cambiar)' : 'Manual (Clic para editar)'}
                     </span>
                   </span>
                   
@@ -3541,7 +3524,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                              mac: cleanMac,
                              hostname: manualDevName,
                              vendor: cleanVendor,
-                             ping: Math.floor(Math.random() * 8) + 1
+                             ping: null
                            }];
                          }
  
@@ -4440,7 +4423,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
 
                   {(() => {
                     const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-                    let segments = [...currentInterfaceObj.segments];
+                    let segments = currentInterfaceObj?.segments ? [...currentInterfaceObj.segments] : [];
                     if (subnetSegment && !segments.includes(subnetSegment)) {
                       segments = [subnetSegment, ...segments];
                     }
@@ -4965,7 +4948,8 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                         {/* Deterministic Radar targets */}
                         {(() => {
                           const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-                          const segmentsToScan = scanAllSegments ? currentInterfaceObj.segments : [subnetSegment];
+                          const ifaceSegments = currentInterfaceObj?.segments?.length ? currentInterfaceObj.segments : [subnetSegment];
+                          const segmentsToScan = scanAllSegments ? ifaceSegments : [subnetSegment];
                           
                           return devices
                             .filter(d => segmentsToScan.includes(d.segmento) && d.estado === 'OK')
@@ -5033,7 +5017,8 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                             <span className="text-emerald-400 font-bold font-mono text-sm">
                               {(() => {
                                 const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-                                const segmentsToScan = scanAllSegments ? currentInterfaceObj.segments : [subnetSegment];
+                                const ifaceSegments = currentInterfaceObj?.segments?.length ? currentInterfaceObj.segments : [subnetSegment];
+                                const segmentsToScan = scanAllSegments ? ifaceSegments : [subnetSegment];
                                 return devices.filter(d => segmentsToScan.includes(d.segmento) && d.estado === 'OK').length;
                               })()}
                             </span>
@@ -5059,7 +5044,8 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                       {/* Condition: if number of found devices is > 1, show the result table */}
                       {(() => {
                         const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-                        const segmentsToScan = scanAllSegments ? currentInterfaceObj.segments : [subnetSegment];
+                        const ifaceSegments = currentInterfaceObj?.segments?.length ? currentInterfaceObj.segments : [subnetSegment];
+                        const segmentsToScan = scanAllSegments ? ifaceSegments : [subnetSegment];
                         const foundActiveDevices = devices.filter(d => segmentsToScan.includes(d.segmento) && d.estado === 'OK');
                         
                         if (foundActiveDevices.length > 1) {
@@ -5130,18 +5116,19 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                         </span>
                         <div className="flex-1 overflow-y-auto font-mono text-[10px] text-slate-400 space-y-1.5 scrollbar-thin select-none">
                           <div className="text-cyan-400/70">[SYS] Iniciando hilos paralelos ICMP Socket v4...</div>
-                          <div className="text-cyan-400/70">[SYS] Escaneando interfaz {selectedInterface} ({subnetSegment})</div>
-                          
+                          <div className="text-cyan-400/70">[SYS] Escaneando interfaz {selectedInterface || 'Interfaz Local'} ({subnetSegment})</div>
+
                           {devices
                             .filter(d => {
                               const currentInterfaceObj = activeInterfacesList.find(i => i.name === selectedInterface) || activeInterfacesList[0];
-                              const segmentsToScan = scanAllSegments ? currentInterfaceObj.segments : [subnetSegment];
+                              const ifaceSegments = currentInterfaceObj?.segments?.length ? currentInterfaceObj.segments : [subnetSegment];
+                              const segmentsToScan = scanAllSegments ? ifaceSegments : [subnetSegment];
                               return segmentsToScan.includes(d.segmento) && d.estado === 'OK';
                             })
                             .map((d) => (
                               <div key={d.id} className="text-emerald-400 flex items-center gap-2 animate-fade-in font-semibold font-mono">
                                 <span className="text-slate-600">[{d.lastChecked || '...'}]</span>
-                                <span>✔ [HOST] IP: {d.ip} | MAC: {d.mac} | RTT: {d.ping}ms | {d.host}</span>
+                                <span>✔ [HOST] IP: {d.ip} | MAC: {d.mac} | RTT: {d.ping !== null ? `${d.ping}ms` : '—'} | {d.host}</span>
                               </div>
                             ))
                           }

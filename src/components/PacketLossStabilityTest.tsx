@@ -145,19 +145,11 @@ export default function PacketLossStabilityTest({
         };
       }
     } catch {
-      // Fallback in case API is temporarily unavailable or unreachable
-      // Measure client browser round-trip or realistic latency with subtle jitter
-      const elapsed = Math.round(performance.now() - startTime);
-      const isLocalTarget = activeTargetIp.startsWith('192.168.') || activeTargetIp.startsWith('10.') || activeTargetIp.startsWith('172.');
-      const baseLat = isLocalTarget ? 3 : 24;
-      const simJitter = Math.floor(Math.random() * 4) - 2;
-      const simLatency = Math.max(1, baseLat + simJitter);
-      
       return {
         seq,
-        latency: simLatency,
+        latency: null,
         timestamp: Date.now(),
-        status: simLatency > 70 ? 'warning' : 'ok'
+        status: 'dropped'
       };
     }
   };

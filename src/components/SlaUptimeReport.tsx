@@ -26,6 +26,9 @@ export interface ServiceSlaItem {
 export interface ExecutiveSlaReport {
   generatedAt: string;
   reportPeriod: string;
+  observedSince?: string;
+  samplesCount?: number;
+  observationMode?: 'real_samples';
   organizationName: string;
   auditorName: string;
   overallUptimePercent: number;
@@ -151,11 +154,11 @@ export default function SlaUptimeReport({ devices }: SlaReportProps) {
             <div className="flex items-center gap-3">
               <h2 className="text-xl font-bold text-slate-100">Informes de Cumplimiento de SLA & Disponibilidad</h2>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-500/15 text-blue-400 border border-blue-500/30">
-                Auditoría ISO / ITIL Ready
+                Muestreo Real Persistente
               </span>
             </div>
             <p className="text-sm text-slate-400 mt-1">
-              Cálculo de métricas contractuales de nivel de servicio (99.9% Uptime, MTTR tiempo de recuperación, MTBF tiempo medio entre fallos) y exportación para gerencia.
+              Cálculo basado en observaciones reales registradas de disponibilidad (Uptime, MTTR y MTBF) y exportación para gerencia.
             </p>
           </div>
         </div>
@@ -174,8 +177,8 @@ export default function SlaUptimeReport({ devices }: SlaReportProps) {
           <button
             id="export-sla-csv-btn"
             onClick={exportCsv}
-            disabled={!report}
-            className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 flex items-center gap-2 transition"
+            disabled={!report || report.services.length === 0}
+            className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 flex items-center gap-2 transition disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" />
             Descargar CSV
@@ -184,8 +187,8 @@ export default function SlaUptimeReport({ devices }: SlaReportProps) {
           <button
             id="print-sla-report-btn"
             onClick={handlePrint}
-            disabled={!report}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-500 hover:bg-blue-400 text-slate-950 font-bold flex items-center gap-2 transition shadow-sm"
+            disabled={!report || report.services.length === 0}
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-500 hover:bg-blue-400 text-slate-950 font-bold flex items-center gap-2 transition shadow-sm disabled:opacity-40"
           >
             <Printer className="w-3.5 h-3.5" />
             Imprimir Informe
@@ -199,7 +202,7 @@ export default function SlaUptimeReport({ devices }: SlaReportProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="p-5 bg-slate-900/90 border border-slate-800 rounded-xl space-y-1">
               <div className="text-xs text-slate-400 flex items-center justify-between">
-                <span>Disponibilidad Global (30d)</span>
+                <span>Disponibilidad Global Observada</span>
                 <TrendingUp className="w-4 h-4 text-emerald-400" />
               </div>
               <div className="text-2xl font-black text-slate-100 font-mono">
@@ -232,20 +235,20 @@ export default function SlaUptimeReport({ devices }: SlaReportProps) {
                 {report.totalDowntimeMinutes} <span className="text-xs font-normal text-slate-400">min</span>
               </div>
               <div className="text-[11px] text-slate-400">
-                En {report.totalOutages} eventos de caída acumulados
+                En {report.totalOutages} eventos de caída observados
               </div>
             </div>
 
             <div className="p-5 bg-slate-900/90 border border-slate-800 rounded-xl space-y-1">
               <div className="text-xs text-slate-400 flex items-center justify-between">
-                <span>Período Auditado</span>
+                <span>Muestreo Auditado</span>
                 <Activity className="w-4 h-4 text-blue-400" />
               </div>
               <div className="text-base font-bold text-slate-200 mt-1">
-                Últimos 30 Días
+                {report.reportPeriod || 'Muestreo Real Acumulado'}
               </div>
               <div className="text-[11px] text-slate-500 font-mono">
-                Generado: {new Date(report.generatedAt).toLocaleDateString()}
+                {typeof report.samplesCount === 'number' ? `${report.samplesCount} muestras • ` : ''}Generado: {new Date(report.generatedAt).toLocaleDateString()}
               </div>
             </div>
           </div>
@@ -282,23 +285,31 @@ export default function SlaUptimeReport({ devices }: SlaReportProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-mono">
-                  {report.services.map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-800/30 transition">
-                      <td className="p-3.5 font-sans font-semibold text-slate-200">
-                        {s.name}
-                        <div className="text-[11px] text-slate-500 font-normal">{s.type}</div>
-                      </td>
-                      <td className="p-3.5 text-cyan-400">{s.ip}</td>
-                      <td className="p-3.5 text-slate-300">{s.uptime24h}%</td>
-                      <td className="p-3.5 text-slate-300">{s.uptime7d}%</td>
-                      <td className="p-3.5 font-bold text-slate-100">{s.uptime30d}%</td>
-                      <td className="p-3.5 text-slate-400 font-sans">{s.mttrMinutes} min</td>
-                      <td className="p-3.5 text-slate-400 font-sans">{s.mtbfHours} hrs</td>
-                      <td className="p-3.5 font-sans">
-                        {getStatusBadge(s.status)}
+                  {report.services.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center font-sans text-slate-400">
+                        Sin dispositivos escaneados ni muestras históricas registradas aún. Ejecuta un escaneo de red para registrar observaciones reales de SLA.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    report.services.map((s) => (
+                      <tr key={s.id} className="hover:bg-slate-800/30 transition">
+                        <td className="p-3.5 font-sans font-semibold text-slate-200">
+                          {s.name}
+                          <div className="text-[11px] text-slate-500 font-normal">{s.type}</div>
+                        </td>
+                        <td className="p-3.5 text-cyan-400">{s.ip}</td>
+                        <td className="p-3.5 text-slate-300">{s.uptime24h}%</td>
+                        <td className="p-3.5 text-slate-300">{s.uptime7d}%</td>
+                        <td className="p-3.5 font-bold text-slate-100">{s.uptime30d}%</td>
+                        <td className="p-3.5 text-slate-400 font-sans">{s.mttrMinutes} min</td>
+                        <td className="p-3.5 text-slate-400 font-sans">{s.mtbfHours} hrs</td>
+                        <td className="p-3.5 font-sans">
+                          {getStatusBadge(s.status)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

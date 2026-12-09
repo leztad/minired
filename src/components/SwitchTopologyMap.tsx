@@ -57,10 +57,12 @@ export interface SwitchTopologyMapResult {
   poeConsumedWatts: number;
   discoveryProtocol: 'LLDP + CDP' | 'LLDP' | 'CDP';
   isLiveDiscovery: boolean;
+  reachable?: boolean;
   snmpVersionUsed: string;
   neighbors: LldpCdpNeighbor[];
   ports: SwitchPortDetail[];
   discoveryTimeMs: number;
+  error?: string;
   sourceNote: string;
 }
 
@@ -164,12 +166,15 @@ export default function SwitchTopologyMap({
 
       const data: SwitchTopologyMapResult = await res.json();
       setTopologyData(data);
-      // Select port 1 or first connected port by default
       const firstConnected = data.ports.find(p => p.connectedNeighbor) || data.ports[0];
       setSelectedPort(firstConnected || null);
 
       if (onAddLog) {
-        onAddLog(`Descubrimiento Capa 2 (${data.discoveryProtocol}) completado para switch ${data.switchIp} — ${data.neighbors.length} enlaces detectados`, 'success');
+        if (data.isLiveDiscovery) {
+          onAddLog(`Descubrimiento Capa 2 (${data.discoveryProtocol}) completado para switch ${data.switchIp} — ${data.neighbors.length} enlaces detectados`, 'success');
+        } else {
+          onAddLog(`Sin respuesta LLDP/CDP/SNMP en ${data.switchIp}: ${data.error || data.sourceNote}`, 'warning');
+        }
       }
     } catch (err: any) {
       console.error("Error discovering switch topology:", err);
@@ -486,10 +491,10 @@ export default function SwitchTopologyMap({
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
                 topologyData.isLiveDiscovery 
                   ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' 
-                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                  : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
               }`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${topologyData.isLiveDiscovery ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                {topologyData.isLiveDiscovery ? `DESCUBRIMIENTO REAL (${topologyData.discoveryProtocol})` : 'MODO SIMULADO / FALLBACK (SIN RESPUESTA SNMP)'}
+                <span className={`w-1.5 h-1.5 rounded-full ${topologyData.isLiveDiscovery ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                {topologyData.isLiveDiscovery ? `DESCUBRIMIENTO REAL (${topologyData.discoveryProtocol})` : 'SIN RESPUESTA SNMP / LLDP-CDP'}
               </span>
 
               {topologyData.snmpVersionUsed.includes('3') && (
@@ -542,8 +547,24 @@ export default function SwitchTopologyMap({
         </button>
       </div>
 
+      {/* UNREACHABLE / NO LIVE DISCOVERY NOTICE */}
+      {topologyData && (!topologyData.isLiveDiscovery || topologyData.ports.length === 0) && (
+        <div className="bg-rose-950/30 border border-rose-500/40 rounded-xl p-5 flex items-start gap-3">
+          <AlertTriangle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="space-y-1 text-xs">
+            <h4 className="font-bold text-rose-300 uppercase">Sin datos reales de topología Capa 2 en {topologyData.switchIp}</h4>
+            <p className="text-rose-200/80">
+              {topologyData.error || topologyData.sourceNote}
+            </p>
+            <p className="text-slate-400 text-[11px]">
+              Asegúrate de que el switch tenga habilitado SNMP (UDP/{port}) y los protocolos LLDP (IEEE 802.1AB) o Cisco CDP.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: PANEL FRONTAL DEL SWITCH (PATCH PANEL / FACEPLATE VIEW) */}
-      {activeTab === 'panel_frontal' && topologyData && (
+      {activeTab === 'panel_frontal' && topologyData && topologyData.isLiveDiscovery && topologyData.ports.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* SWITCH FACEPLATE (CHASSIS VISUALIZER) */}
           <div className="lg:col-span-2 bg-slate-900/90 border border-slate-800 rounded-xl p-4 shadow-xl space-y-4">
@@ -551,10 +572,10 @@ export default function SwitchTopologyMap({
               <div>
                 <h3 className="text-sm font-bold text-slate-200 font-display flex items-center gap-2">
                   <Layers className="h-4 w-4 text-cyan-400" />
-                  <span>Matriz Frontal de Conmutación (24 Puertos RJ-45 + 4 SFP+)</span>
+                  <span>Matriz de Puertos Descubiertos ({topologyData.ports.length} interfaces reales)</span>
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Haga clic en cualquier puerto físico para inspeccionar el cableado y dispositivo adyacente descubierto por LLDP/CDP.
+                  Haz clic en cualquier puerto consultado vía ifTable para inspeccionar su enlace y vecino LLDP/CDP.
                 </p>
               </div>
 
@@ -575,129 +596,51 @@ export default function SwitchTopologyMap({
             <div className="bg-slate-950 border-2 border-slate-800 rounded-lg p-4 shadow-inner space-y-3">
               <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 border-b border-slate-800/80 pb-2">
                 <div className="flex items-center gap-2">
-                  <span className="font-bold text-slate-200 tracking-wider">MANAGED GIGABIT ETHERNET SWITCH</span>
-                  <span className="bg-slate-900 px-2 py-0.5 rounded text-[10px] border border-slate-800 text-cyan-400">PoE+ 802.3at</span>
+                  <span className="font-bold text-slate-200 tracking-wider">{topologyData.switchName}</span>
+                  <span className="bg-slate-900 px-2 py-0.5 rounded text-[10px] border border-slate-800 text-cyan-400">{topologyData.discoveryProtocol}</span>
                 </div>
                 <div className="flex items-center gap-2 text-[10px]">
-                  <span className="text-slate-500">PWR</span>
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  <span className="text-slate-500">SYS</span>
+                  <span className="text-slate-500">SNMP</span>
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                 </div>
               </div>
 
-              {/* PORTS GRID */}
-              <div className="flex flex-wrap lg:flex-nowrap gap-3 items-center">
-                {/* 24 RJ-45 PORTS (TWO ROWS OF 12) */}
-                <div className="flex-1 bg-slate-900/60 p-2.5 rounded border border-slate-800/60">
-                  <div className="grid grid-cols-12 gap-1.5">
-                    {/* Top Row: Ports 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23 */}
-                    {Array.from({ length: 12 }).map((_, idx) => {
-                      const portNum = (idx * 2) + 1;
-                      const portData = topologyData.ports.find(p => p.portNumber === portNum);
-                      const isSelected = selectedPort?.portNumber === portNum;
-                      const hasNeighbor = Boolean(portData?.connectedNeighbor);
-                      const isUp = portData?.status === 'up';
+              {/* DYNAMIC REAL PORTS GRID */}
+              <div className="bg-slate-900/60 p-2.5 rounded border border-slate-800/60">
+                <div className="grid grid-cols-6 sm:grid-cols-8 md:grid-cols-12 gap-1.5">
+                  {topologyData.ports.map((portData) => {
+                    const portNum = portData.portNumber;
+                    const isSelected = selectedPort?.portNumber === portNum;
+                    const hasNeighbor = Boolean(portData.connectedNeighbor);
+                    const isUp = portData.status === 'up';
 
-                      return (
-                        <button
-                          key={`port-${portNum}`}
-                          onClick={() => portData && setSelectedPort(portData)}
-                          className={`flex flex-col items-center p-1.5 rounded transition-all cursor-pointer ${
-                            isSelected 
-                              ? 'bg-cyan-500/20 border-2 border-cyan-400 shadow-md shadow-cyan-500/20 scale-105' 
-                              : isUp 
-                              ? 'bg-slate-800/90 border border-slate-700 hover:border-slate-500 hover:bg-slate-800' 
-                              : 'bg-slate-900/40 border border-slate-800/40 opacity-60 hover:opacity-100'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1 mb-1">
-                            <span className={`w-1.5 h-1.5 rounded-full ${isUp ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                            {portData?.poeWattsDelivered && portData.poeWattsDelivered > 0 ? (
-                              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                            ) : null}
-                          </div>
+                    return (
+                      <button
+                        key={`port-${portNum}`}
+                        onClick={() => setSelectedPort(portData)}
+                        title={portData.portName}
+                        className={`flex flex-col items-center p-1.5 rounded transition-all cursor-pointer ${
+                          isSelected 
+                            ? 'bg-cyan-500/20 border-2 border-cyan-400 shadow-md shadow-cyan-500/20 scale-105' 
+                            : isUp 
+                            ? 'bg-slate-800/90 border border-slate-700 hover:border-slate-500 hover:bg-slate-800' 
+                            : 'bg-slate-900/40 border border-slate-800/40 opacity-60 hover:opacity-100'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1 mb-1">
+                          <span className={`w-1.5 h-1.5 rounded-full ${isUp ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+                          {portData.poeWattsDelivered && portData.poeWattsDelivered > 0 ? (
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                          ) : null}
+                        </div>
 
-                          <div className="w-5 h-5 bg-slate-950 rounded border border-slate-700 flex items-center justify-center text-[9px] font-mono font-bold text-slate-300">
-                            {hasNeighbor ? getDeviceIcon(portData!.connectedNeighbor!.remoteDeviceType) : portNum}
-                          </div>
-                          <span className="text-[8px] font-mono text-slate-400 mt-1">{portNum}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Bottom Row: Ports 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24 */}
-                  <div className="grid grid-cols-12 gap-1.5 mt-2">
-                    {Array.from({ length: 12 }).map((_, idx) => {
-                      const portNum = (idx * 2) + 2;
-                      const portData = topologyData.ports.find(p => p.portNumber === portNum);
-                      const isSelected = selectedPort?.portNumber === portNum;
-                      const hasNeighbor = Boolean(portData?.connectedNeighbor);
-                      const isUp = portData?.status === 'up';
-
-                      return (
-                        <button
-                          key={`port-${portNum}`}
-                          onClick={() => portData && setSelectedPort(portData)}
-                          className={`flex flex-col items-center p-1.5 rounded transition-all cursor-pointer ${
-                            isSelected 
-                              ? 'bg-cyan-500/20 border-2 border-cyan-400 shadow-md shadow-cyan-500/20 scale-105' 
-                              : isUp 
-                              ? 'bg-slate-800/90 border border-slate-700 hover:border-slate-500 hover:bg-slate-800' 
-                              : 'bg-slate-900/40 border border-slate-800/40 opacity-60 hover:opacity-100'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1 mb-1">
-                            <span className={`w-1.5 h-1.5 rounded-full ${isUp ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                            {portData?.poeWattsDelivered && portData.poeWattsDelivered > 0 ? (
-                              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                            ) : null}
-                          </div>
-
-                          <div className="w-5 h-5 bg-slate-950 rounded border border-slate-700 flex items-center justify-center text-[9px] font-mono font-bold text-slate-300">
-                            {hasNeighbor ? getDeviceIcon(portData!.connectedNeighbor!.remoteDeviceType) : portNum}
-                          </div>
-                          <span className="text-[8px] font-mono text-slate-400 mt-1">{portNum}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 4 SFP/SFP+ 10G UPLINK PORTS */}
-                <div className="bg-slate-900/80 p-2.5 rounded border border-indigo-500/30 flex flex-col justify-between">
-                  <div className="text-[8px] font-mono text-indigo-400 font-bold uppercase tracking-wider mb-1 text-center">
-                    Uplink SFP+ 10G
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {[25, 26, 27, 28].map(pNum => {
-                      const portData = topologyData.ports.find(p => p.portNumber === pNum);
-                      const isSelected = selectedPort?.portNumber === pNum;
-                      const hasNeighbor = Boolean(portData?.connectedNeighbor);
-                      const isUp = portData?.status === 'up';
-
-                      return (
-                        <button
-                          key={`sfp-${pNum}`}
-                          onClick={() => portData && setSelectedPort(portData)}
-                          className={`flex flex-col items-center p-1.5 rounded transition-all cursor-pointer ${
-                            isSelected 
-                              ? 'bg-indigo-500/20 border-2 border-indigo-400 shadow-md shadow-indigo-500/20 scale-105' 
-                              : isUp 
-                              ? 'bg-slate-800 border border-indigo-500/40 hover:border-indigo-400' 
-                              : 'bg-slate-900/40 border border-slate-800 opacity-60'
-                          }`}
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full mb-1 ${isUp ? 'bg-indigo-400 animate-pulse' : 'bg-slate-600'}`} />
-                          <div className="w-6 h-6 bg-slate-950 border border-indigo-500/50 rounded flex items-center justify-center text-[9px] font-mono font-bold text-indigo-300">
-                            {hasNeighbor ? getDeviceIcon(portData!.connectedNeighbor!.remoteDeviceType) : `S${pNum - 24}`}
-                          </div>
-                          <span className="text-[8px] font-mono text-indigo-300 mt-1">10G</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        <div className="w-5 h-5 bg-slate-950 rounded border border-slate-700 flex items-center justify-center text-[9px] font-mono font-bold text-slate-300">
+                          {hasNeighbor ? getDeviceIcon(portData.connectedNeighbor!.remoteDeviceType) : portNum}
+                        </div>
+                        <span className="text-[8px] font-mono text-slate-400 mt-1 truncate max-w-full">{portNum}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

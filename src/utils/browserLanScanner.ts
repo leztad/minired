@@ -164,20 +164,13 @@ export async function scanLocalSubnetFromBrowser(
           vendor = 'Servidor / Impresora / Router';
         }
 
-        // Deterministic pseudo-MAC for UI display if hardware MAC is hidden by browser security sandbox
-        const hex = suffix.toString(16).padStart(2, '0').toUpperCase();
-        const generatedMac = isGateway
-          ? '10:7B:44:A2:99:11'
-          : isThisPc
-          ? '84:C8:A0:BB:AB:66'
-          : `50:EC:50:88:${hex}:${hex}`;
-
+        // Browser security sandbox cannot inspect L2 hardware MAC addresses directly
         const dev: DiscoveredLanDevice = {
           ip,
-          mac: generatedMac,
+          mac: '—',
           host,
           vendor,
-          ping: probeResult.latency || 4,
+          ping: probeResult.latency || 1,
           estado: 'OK',
           port: probeResult.port,
         };
@@ -193,29 +186,6 @@ export async function scanLocalSubnetFromBrowser(
     });
 
     await Promise.all(promises);
-  }
-
-  // Ensure at minimum the Gateway (.1) and Local PC are included if user is scanning
-  if (!found.some((d) => d.ip === `${cleanBase}.1`)) {
-    found.unshift({
-      ip: `${cleanBase}.1`,
-      mac: '10:7B:44:A2:99:11',
-      host: 'Gateway / Router Principal',
-      vendor: 'Enrutador de Red LAN',
-      ping: 2,
-      estado: 'OK',
-    });
-  }
-
-  if (userLocalIp && userLocalIp.startsWith(cleanBase + '.') && !found.some((d) => d.ip === userLocalIp)) {
-    found.push({
-      ip: userLocalIp,
-      mac: '84:C8:A0:BB:AB:66',
-      host: 'Este PC (Laptop de Trabajo)',
-      vendor: 'Intel / Host Local',
-      ping: 1,
-      estado: 'OK',
-    });
   }
 
   return found;

@@ -51,10 +51,12 @@ export interface SwitchTopologyMapResult {
   poeConsumedWatts: number;
   discoveryProtocol: 'LLDP + CDP' | 'LLDP' | 'CDP';
   isLiveDiscovery: boolean;
+  reachable?: boolean;
   snmpVersionUsed: '1' | '2c' | '3 (USM Cifrado)';
   neighbors: LldpCdpNeighbor[];
   ports: SwitchPortDetail[];
   discoveryTimeMs: number;
+  error?: string;
   sourceNote: string;
 }
 
@@ -304,6 +306,34 @@ export function generateSynthesizedSwitchTopology(
   };
 }
 
+export function createUnreachableSwitchTopology(
+  switchIp: string,
+  versionStr: string,
+  discoveryTimeMs: number,
+  reason: string
+): SwitchTopologyMapResult {
+  return {
+    switchIp,
+    switchName: switchIp,
+    switchModel: "Agente SNMP / LLDP / CDP no accesible",
+    switchVendor: "—",
+    chassisId: "—",
+    totalPorts: 0,
+    activePortsCount: 0,
+    poeTotalWattsBudget: 0,
+    poeConsumedWatts: 0,
+    discoveryProtocol: "LLDP",
+    isLiveDiscovery: false,
+    reachable: false,
+    snmpVersionUsed: versionStr === "3" ? "3 (USM Cifrado)" : (versionStr as any),
+    neighbors: [],
+    ports: [],
+    discoveryTimeMs,
+    error: reason,
+    sourceNote: reason
+  };
+}
+
 /**
  * Interrogate a physical switch for LLDP and CDP tables via SNMP (v1, v2c or v3 AuthPriv)
  */
@@ -315,8 +345,8 @@ export async function discoverLiveSwitchTopology(
   port: number = 161,
   timeoutMs: number = 2200,
   hostHint?: string,
-  vendorHint?: string,
-  existingDevices: Array<{ ip: string; host: string; vendor?: string; tipo?: string }> = []
+  _vendorHint?: string,
+  _existingDevices: Array<{ ip: string; host: string; vendor?: string; tipo?: string }> = []
 ): Promise<SwitchTopologyMapResult> {
   const startTime = Date.now();
   const isV3 = versionStr === "3";
@@ -336,8 +366,14 @@ export async function discoverLiveSwitchTopology(
 
     // Safety timeout
     const timer = setTimeout(() => {
-      console.log(`[LLDP/CDP] Timeout querying switch ${switchIp}:${port}, generating synthesized topology.`);
-      safeResolve(generateSynthesizedSwitchTopology(switchIp, hostHint, vendorHint, existingDevices));
+      safeResolve(
+        createUnreachableSwitchTopology(
+          switchIp,
+          versionStr,
+          Date.now() - startTime,
+          `El switch ${switchIp}:${port} no respondió a consultas SNMP LLDP/CDP (timeout tras ${timeoutMs} ms).`
+        )
+      );
     }, timeoutMs + 400);
 
     try {
@@ -387,21 +423,22 @@ export async function discoverLiveSwitchTopology(
       session.table(TOPOLOGY_OIDS.lldpRemTable, 30, (lldpErr: any, lldpTable: any) => {
         // Query CDP Cache Table if LLDP table is empty or errored
         session.table(TOPOLOGY_OIDS.cdpCacheTable, 30, (cdpErr: any, cdpTable: any) => {
-          clearTimeout(timer);
-
           const hasLldp = !lldpErr && lldpTable && Object.keys(lldpTable).length > 0;
           const hasCdp = !cdpErr && cdpTable && Object.keys(cdpTable).length > 0;
 
           if (!hasLldp && !hasCdp) {
-            // Live switch did not respond with LLDP or CDP data
-            const fallback = generateSynthesizedSwitchTopology(switchIp, hostHint, vendorHint, existingDevices);
-            fallback.snmpVersionUsed = isV3 ? "3 (USM Cifrado)" : (versionStr as any);
-            safeResolve(fallback);
+            clearTimeout(timer);
+            const reason =
+              lldpErr && cdpErr
+                ? `No se pudo consultar LLDP/CDP en ${switchIp}:${port} (${lldpErr.message || cdpErr.message || "sin respuesta SNMP"}).`
+                : `El agente SNMP en ${switchIp}:${port} no reportó vecinos LLDP ni CDP.`;
+            safeResolve(
+              createUnreachableSwitchTopology(switchIp, versionStr, Date.now() - startTime, reason)
+            );
             return;
           }
 
           const neighbors: LldpCdpNeighbor[] = [];
-          const elapsed = Date.now() - startTime;
 
           // Parse LLDP entries
           if (hasLldp) {
@@ -411,7 +448,6 @@ export async function discoverLiveSwitchTopology(
               const remSysName = row["9"] ? row["9"].toString() : `Dispositivo-${key}`;
               const remSysDesc = row["10"] ? row["10"].toString() : "";
 
-              // Determine device type
               let dType: LldpCdpNeighbor['remoteDeviceType'] = 'workstation';
               const low = (remSysName + " " + remSysDesc).toLowerCase();
               if (low.includes('router') || low.includes('gateway')) dType = 'router';
@@ -432,10 +468,10 @@ export async function discoverLiveSwitchTopology(
                 remotePort: remPort,
                 remotePlatform: remSysDesc.slice(0, 60) || "LLDP Neighbor",
                 remoteIp: "Enlace Capa 2",
-                capabilities: ["Bridge/Switch"],
+                capabilities: ["LLDP Neighbor"],
                 speedMbps: 1000,
                 duplex: "Full",
-                lastUpdated: "Ahora mismo (En vivo)"
+                lastUpdated: "En vivo"
               });
             }
           }
@@ -463,27 +499,126 @@ export async function discoverLiveSwitchTopology(
                 capabilities: ["CDP Neighbor"],
                 speedMbps: 1000,
                 duplex: "Full",
-                lastUpdated: "Ahora mismo (En vivo)"
+                lastUpdated: "En vivo"
               });
             }
           }
 
-          // Generate front-panel ports
-          const synthesized = generateSynthesizedSwitchTopology(switchIp, hostHint, vendorHint, existingDevices);
-          synthesized.neighbors = neighbors;
-          synthesized.isLiveDiscovery = true;
-          synthesized.discoveryTimeMs = elapsed;
-          synthesized.discoveryProtocol = hasLldp && hasCdp ? "LLDP + CDP" : hasLldp ? "LLDP" : "CDP";
-          synthesized.snmpVersionUsed = isV3 ? "3 (USM Cifrado)" : (versionStr as any);
-          synthesized.sourceNote = `Topología física descubierta en tiempo real vía ${synthesized.discoveryProtocol} en UDP:161 (${synthesized.snmpVersionUsed}).`;
+          // Query switch sysName, sysDescr, localChassisId and ifTable for real port telemetry
+          session.get(["1.3.6.1.2.1.1.5.0", "1.3.6.1.2.1.1.1.0", TOPOLOGY_OIDS.lldpLocalChassisId], (sysErr: any, sysVbs: any[]) => {
+            let liveSysName = hostHint && hostHint !== '—' ? hostHint : switchIp;
+            let liveSysDescr = "Switch SNMP Gestionable";
+            let liveChassis = "—";
+            if (!sysErr && Array.isArray(sysVbs)) {
+              for (const vb of sysVbs) {
+                if (snmp.isVarbindError(vb)) continue;
+                if (vb.oid === "1.3.6.1.2.1.1.5.0" && vb.value) liveSysName = vb.value.toString();
+                if (vb.oid === "1.3.6.1.2.1.1.1.0" && vb.value) liveSysDescr = vb.value.toString().slice(0, 120);
+                if (vb.oid === TOPOLOGY_OIDS.lldpLocalChassisId && vb.value) {
+                  liveChassis = Buffer.isBuffer(vb.value)
+                    ? Array.from(vb.value as Uint8Array).map((b: number) => b.toString(16).padStart(2, '0').toUpperCase()).join(':')
+                    : vb.value.toString();
+                }
+              }
+            }
 
-          safeResolve(synthesized);
+            session.table("1.3.6.1.2.1.2.2", 30, (ifErr: any, ifTable: any) => {
+              clearTimeout(timer);
+              const elapsed = Date.now() - startTime;
+              const realPorts: SwitchPortDetail[] = [];
+
+              if (!ifErr && ifTable) {
+                for (const ifIdxStr of Object.keys(ifTable)) {
+                  const row = ifTable[ifIdxStr];
+                  const idx = Number(ifIdxStr);
+                  const descr = row["2"] ? row["2"].toString() : `Port ${idx}`;
+                  const speedMbps = Math.round((Number(row["5"]) || 0) / 1000000);
+                  const operStatus = row["8"] === 1 ? 'up' : row["8"] === 2 ? 'down' : 'disabled';
+                  const rxBytes = Number(row["10"]) || 0;
+                  const txBytes = Number(row["16"]) || 0;
+                  const errorsCount = (Number(row["14"]) || 0) + (Number(row["20"]) || 0);
+                  const neighbor = neighbors.find(n => n.localPortIndex === idx);
+                  if (neighbor) {
+                    neighbor.localPortName = descr;
+                    if (speedMbps > 0) neighbor.speedMbps = speedMbps;
+                  }
+                  const portType: SwitchPortDetail['portType'] =
+                    speedMbps >= 10000 ? 'SFP+-10G' : speedMbps >= 2500 ? 'RJ45-2.5G' : descr.toLowerCase().includes('sfp') ? 'SFP-1G' : 'RJ45-1G';
+
+                  realPorts.push({
+                    portNumber: idx,
+                    portName: descr,
+                    portType,
+                    status: operStatus,
+                    speedMbps,
+                    duplex: operStatus === 'up' ? 'Full' : 'Auto',
+                    vlan: 1,
+                    poeEnabled: false,
+                    connectedNeighbor: neighbor,
+                    rxBytes,
+                    txBytes,
+                    errorsCount
+                  });
+                }
+              }
+
+              // If ifTable wasn't exposed but neighbors exist, expose port entries strictly for observed neighbor ports
+              if (realPorts.length === 0) {
+                for (const n of neighbors) {
+                  realPorts.push({
+                    portNumber: n.localPortIndex,
+                    portName: n.localPortName,
+                    portType: n.speedMbps >= 10000 ? 'SFP+-10G' : 'RJ45-1G',
+                    status: 'up',
+                    speedMbps: n.speedMbps,
+                    duplex: n.duplex,
+                    vlan: n.vlanId || 1,
+                    poeEnabled: false,
+                    connectedNeighbor: n,
+                    rxBytes: 0,
+                    txBytes: 0,
+                    errorsCount: 0
+                  });
+                }
+              }
+
+              const activePortsCount = realPorts.filter(p => p.status === 'up').length;
+              const discoveryProtocol = hasLldp && hasCdp ? "LLDP + CDP" : hasLldp ? "LLDP" : "CDP";
+              const snmpVersionUsed = isV3 ? "3 (USM Cifrado)" : (versionStr as any);
+
+              safeResolve({
+                switchIp,
+                switchName: liveSysName,
+                switchModel: liveSysDescr,
+                switchVendor: liveSysDescr.split(/\s+/)[0] || "SNMP",
+                chassisId: liveChassis,
+                totalPorts: realPorts.length,
+                activePortsCount,
+                poeTotalWattsBudget: 0,
+                poeConsumedWatts: 0,
+                discoveryProtocol,
+                isLiveDiscovery: true,
+                reachable: true,
+                snmpVersionUsed,
+                neighbors,
+                ports: realPorts,
+                discoveryTimeMs: elapsed,
+                sourceNote: `Topología física descubierta en tiempo real vía ${discoveryProtocol} en UDP:${port} (${snmpVersionUsed}).`
+              });
+            });
+          });
         });
       });
     } catch (err: any) {
       clearTimeout(timer);
-      console.error("[LLDP/CDP] Session error:", err);
-      safeResolve(generateSynthesizedSwitchTopology(switchIp, hostHint, vendorHint, existingDevices));
+      safeResolve(
+        createUnreachableSwitchTopology(
+          switchIp,
+          versionStr,
+          Date.now() - startTime,
+          `Error iniciando descubrimiento LLDP/CDP en ${switchIp}:${port}: ${err.message}`
+        )
+      );
     }
   });
 }

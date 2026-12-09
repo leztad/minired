@@ -105,7 +105,7 @@ const getUnixDiskStats = (): Promise<{ sizeGB: number; freeGB: number; freePerce
           }
         }
       }
-      resolve({ sizeGB: 120, freeGB: 45, freePercent: 37, display: "No disponible" });
+      resolve({ sizeGB: 0, freeGB: 0, freePercent: 0, display: "No disponible" });
     });
   });
 };
@@ -132,7 +132,7 @@ const getWindowsDiskStats = (): Promise<{ sizeGB: number; freeGB: number; freePe
           }
         } catch {}
       }
-      resolve({ sizeGB: 256, freeGB: 158, freePercent: 62, display: "No disponible" });
+      resolve({ sizeGB: 0, freeGB: 0, freePercent: 0, display: "No disponible" });
     });
   });
 };
@@ -258,33 +258,12 @@ router.get("/api/interfaces", authenticate, (_req, res) => {
             type: netType,
             ip,
             netmask: info.netmask,
-            mac: info.mac && info.mac !== "00:00:00:00:00:00" ? info.mac.toUpperCase() : "84:C8:A0:BB:AB:66",
+            mac: info.mac && info.mac !== "00:00:00:00:00:00" ? info.mac.toUpperCase() : "—",
             segments: [subnet],
             subnet
           });
         }
       }
-    }
-
-    if (results.length === 0) {
-      results.push({
-        name: "Intel Wi-Fi 6E AX211 @ 802.11ax",
-        type: "Wi-Fi",
-        ip: "192.168.1.134",
-        netmask: "255.255.255.0",
-        mac: "84:C8:A0:BB:AB:66",
-        segments: ["192.168.1.0/24"],
-        subnet: "192.168.1.0/24"
-      });
-      results.push({
-        name: "Realtek PCIe GbE Family Controller",
-        type: "LAN",
-        ip: "192.168.0.45",
-        netmask: "255.255.255.0",
-        mac: "10:7B:44:A2:99:11",
-        segments: ["192.168.0.0/24"],
-        subnet: "192.168.0.0/24"
-      });
     }
 
     res.json(results);
@@ -342,10 +321,24 @@ router.post("/api/portscan", authenticate, async (req, res) => {
     { port: 9100, service: "RAW Print JetDirect", desc: "Puerto de Impresora Directo", risk: "low", webConfig: false }
   ];
 
+  const defaultPortsMap = new Map(defaultPortsToScan.map((p) => [p.port, p]));
+
   const ports =
     Array.isArray(customPorts) && customPorts.length > 0
       ? customPorts
-          .filter((p: any) => p && Number.isInteger(Number(p.port)) && Number(p.port) >= 1 && Number(p.port) <= 65535)
+          .map((item: any) => {
+            const portNum = typeof item === "number" || typeof item === "string" ? Number(item) : Number(item?.port);
+            if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+            const known = defaultPortsMap.get(portNum);
+            return {
+              port: portNum,
+              service: (typeof item === "object" && item?.service) || known?.service || `TCP-${portNum}`,
+              desc: (typeof item === "object" && item?.desc) || known?.desc || `Puerto TCP ${portNum}`,
+              risk: (typeof item === "object" && item?.risk) || known?.risk || "low",
+              webConfig: typeof item === "object" && typeof item?.webConfig === "boolean" ? item.webConfig : known?.webConfig || [80, 443, 8080, 8443].includes(portNum)
+            };
+          })
+          .filter(Boolean)
           .slice(0, 64)
       : defaultPortsToScan;
 
@@ -354,14 +347,14 @@ router.post("/api/portscan", authenticate, async (req, res) => {
       const socket = new net.Socket();
       let status: "open" | "closed" = "closed";
       let banner = "";
-      socket.setTimeout(250);
+      socket.setTimeout(350);
 
       socket.on("connect", () => {
         status = "open";
         if (portObj.port === 80 || portObj.port === 8080) {
           socket.write("HEAD / HTTP/1.0\r\nHost: " + targetIp + "\r\n\r\n");
-        } else if (portObj.port === 21 || portObj.port === 22) {
-          setTimeout(() => socket.destroy(), 150);
+        } else if (portObj.port === 21 || portObj.port === 22 || portObj.port === 23) {
+          setTimeout(() => socket.destroy(), 180);
         } else {
           socket.destroy();
         }
@@ -378,15 +371,16 @@ router.post("/api/portscan", authenticate, async (req, res) => {
       socket.on("close", () => {
         resolve({
           ...portObj,
+          webConfigurable: !!portObj.webConfig,
           status,
-          banner: banner.trim() || (status === "open" ? "Servicio Activo" : "")
+          banner: banner.trim() || (status === "open" ? "Servicio TCP Activo" : "")
         });
       });
 
       try {
         socket.connect(Number(portObj.port), targetIp);
       } catch {
-        resolve({ ...portObj, status: "closed", banner: "" });
+        resolve({ ...portObj, webConfigurable: !!portObj.webConfig, status: "closed", banner: "" });
       }
     });
   };
@@ -396,45 +390,14 @@ router.post("/api/portscan", authenticate, async (req, res) => {
     const results = await Promise.all(ports.map((p: any) => testPort(ip, p)));
     const elapsedMs = Date.now() - startTime;
     const realOpenPorts = results.filter((r) => r.status === "open");
-    const isSimulatedSandbox = process.env.K_SERVICE !== undefined && realOpenPorts.length === 0;
-
-    if (isSimulatedSandbox) {
-      const vLower = (vendor || "").toLowerCase();
-      const hLower = (host || "").toLowerCase();
-      const simulatedResults = results.map((r) => {
-        let isOpen = false;
-        if (ip.endsWith(".1") || vLower.includes("router") || vLower.includes("huawei") || vLower.includes("zyxel") || vLower.includes("cisco")) {
-          if ([22, 53, 80, 443].includes(r.port)) isOpen = true;
-        } else if (vLower.includes("hikvision") || vLower.includes("dahua") || hLower.includes("cam") || hLower.includes("nvr")) {
-          if ([80, 443, 554, 8080].includes(r.port)) isOpen = true;
-        } else if (vLower.includes("synology") || hLower.includes("nas")) {
-          if ([22, 80, 443, 8080, 3306].includes(r.port)) isOpen = true;
-        } else if (vLower.includes("hewlett") || vLower.includes("hp") || hLower.includes("impresora")) {
-          if ([80, 443, 631, 9100].includes(r.port)) isOpen = true;
-        } else if (vLower.includes("intel") || vLower.includes("workstation") || ip.endsWith(".55")) {
-          if ([22, 3389, 8080].includes(r.port)) isOpen = true;
-        } else if ([80, 443].includes(r.port) && ip.endsWith(".38")) {
-          isOpen = true;
-        }
-        return {
-          ...r,
-          status: isOpen ? "open" : "closed",
-          banner: isOpen ? "Puerto Detectado en Perfil Simulado (Cloud)" : ""
-        };
-      });
-
-      const simOpen = simulatedResults.filter((r) => r.status === "open");
-      return res.json({
-        ip,
-        mac: mac || "—",
-        vendor: vendor || "Dispositivo Local",
-        scanTimeMs: elapsedMs,
-        openCount: simOpen.length,
-        totalScanned: simulatedResults.length,
-        ports: simulatedResults,
-        isSimulated: true
-      });
-    }
+    const hasHighRisk = realOpenPorts.some((r) => r.risk === "high");
+    const hasMediumRisk = realOpenPorts.some((r) => r.risk === "medium");
+    const securityLevel = hasHighRisk ? "high_risk" : hasMediumRisk ? "medium_risk" : "safe";
+    const webPort = realOpenPorts.find((r) => r.webConfig || r.webConfigurable);
+    const hasWebInterface = !!webPort;
+    const recommendedWebUrl = webPort
+      ? `${webPort.port === 443 || webPort.port === 8443 ? "https" : "http"}://${ip}${webPort.port === 80 || webPort.port === 443 ? "" : `:${webPort.port}`}`
+      : null;
 
     return res.json({
       ip,
@@ -443,7 +406,11 @@ router.post("/api/portscan", authenticate, async (req, res) => {
       scanTimeMs: elapsedMs,
       openCount: realOpenPorts.length,
       totalScanned: results.length,
+      securityLevel,
+      hasWebInterface,
+      recommendedWebUrl,
       ports: results,
+      results,
       isSimulated: false
     });
   } catch (err: any) {
@@ -690,9 +657,140 @@ router.get("/api/auto-detect-subnet", authenticate, (_req, res) => {
   res.json({ subnets });
 });
 
+router.get("/api/tools/net-stats", authenticate, async (_req, res) => {
+  try {
+    const interfaces: Array<{ name: string; rxBytes: number; txBytes: number }> = [];
+    if (process.platform === "win32") {
+      await new Promise<void>((resolve) => {
+        exec(
+          'powershell -NoProfile -Command "Get-NetAdapterStatistics | Select-Object Name, ReceivedBytes, SentBytes | ConvertTo-Json"',
+          { timeout: 1500 },
+          (err, stdout) => {
+            if (!err && stdout && stdout.trim()) {
+              try {
+                const parsed = JSON.parse(stdout.trim());
+                const rows = Array.isArray(parsed) ? parsed : [parsed];
+                for (const row of rows) {
+                  if (!row || !row.Name) continue;
+                  const rxBytes = Number(row.ReceivedBytes) || 0;
+                  const txBytes = Number(row.SentBytes) || 0;
+                  if (!String(row.Name).toLowerCase().includes("loopback")) {
+                    interfaces.push({ name: String(row.Name), rxBytes, txBytes });
+                  }
+                }
+              } catch {}
+            }
+            resolve();
+          }
+        );
+      });
+    } else if (fs.existsSync("/proc/net/dev")) {
+      const raw = fs.readFileSync("/proc/net/dev", "utf8");
+      const lines = raw.split("\n").slice(2);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.includes(":")) continue;
+        const [ifaceRaw, rest] = trimmed.split(":");
+        const name = ifaceRaw.trim();
+        if (!name || name === "lo") continue;
+        const cols = rest.trim().split(/\s+/);
+        if (cols.length >= 9) {
+          const rxBytes = Number(cols[0]) || 0;
+          const txBytes = Number(cols[8]) || 0;
+          interfaces.push({ name, rxBytes, txBytes });
+        }
+      }
+    }
+
+    const totalRxBytes = interfaces.reduce((acc, i) => acc + i.rxBytes, 0);
+    const totalTxBytes = interfaces.reduce((acc, i) => acc + i.txBytes, 0);
+    res.json({
+      timestamp: Date.now(),
+      totalRxBytes,
+      totalTxBytes,
+      interfaces
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Error leyendo estadísticas de interfaz." });
+  }
+});
+
+const SPEEDTEST_CHUNK_1MB = (() => {
+  const buf = Buffer.allocUnsafe(1024 * 1024);
+  for (let i = 0; i < buf.length; i += 4) {
+    buf.writeUInt32BE((i * 2654435761) >>> 0, i);
+  }
+  return buf;
+})();
+
+router.get("/api/tools/speedtest/ping", authenticate, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.json({ ok: true, serverTime: Date.now() });
+});
+
+router.get("/api/tools/speedtest/download", authenticate, (req, res) => {
+  const requested = parseInt(String(req.query.bytes || "4194304"), 10);
+  const totalBytes = Math.min(16 * 1024 * 1024, Math.max(65536, isNaN(requested) ? 4 * 1024 * 1024 : requested));
+  res.setHeader("Content-Type", "application/octet-stream");
+  res.setHeader("Content-Length", String(totalBytes));
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, no-transform");
+
+  let remaining = totalBytes;
+  const pushChunk = () => {
+    while (remaining > 0) {
+      const sliceLen = Math.min(remaining, SPEEDTEST_CHUNK_1MB.length);
+      const chunk = sliceLen === SPEEDTEST_CHUNK_1MB.length ? SPEEDTEST_CHUNK_1MB : SPEEDTEST_CHUNK_1MB.subarray(0, sliceLen);
+      remaining -= sliceLen;
+      if (!res.write(chunk)) {
+        res.once("drain", pushChunk);
+        return;
+      }
+    }
+    res.end();
+  };
+  pushChunk();
+});
+
+router.post("/api/tools/speedtest/upload", authenticate, (req, res) => {
+  const maxBytes = 20 * 1024 * 1024;
+  const startNs = process.hrtime.bigint();
+  let receivedBytes = 0;
+  let aborted = false;
+
+  if (Buffer.isBuffer(req.body)) {
+    receivedBytes = req.body.length;
+    const elapsedMs = Math.max(1, Number(process.hrtime.bigint() - startNs) / 1e6);
+    const mbps = Number(((receivedBytes * 8) / (elapsedMs / 1000) / 1_000_000).toFixed(2));
+    return res.json({ ok: true, receivedBytes, elapsedMs: Math.round(elapsedMs), mbps });
+  }
+
+  req.on("data", (chunk: Buffer) => {
+    receivedBytes += chunk.length;
+    if (receivedBytes > maxBytes && !aborted) {
+      aborted = true;
+      req.destroy();
+      if (!res.headersSent) {
+        res.status(413).json({ error: "Payload de prueba excede el máximo permitido (20 MB)." });
+      }
+    }
+  });
+
+  req.on("end", () => {
+    if (aborted || res.headersSent) return;
+    const elapsedMs = Math.max(1, Number(process.hrtime.bigint() - startNs) / 1e6);
+    const mbps = Number(((receivedBytes * 8) / (elapsedMs / 1000) / 1_000_000).toFixed(2));
+    res.json({ ok: true, receivedBytes, elapsedMs: Math.round(elapsedMs), mbps });
+  });
+
+  req.on("error", (err) => {
+    if (!aborted && !res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+});
+
 router.get("/api/scan-real-arp", authenticate, async (req, res) => {
   const subnetParam = req.query.subnet as string;
-  const isCloudParam = req.query.isCloud === "true";
   const speedParam = (req.query.speed as string) || "fast";
 
   let base = "192.168.1";
@@ -702,31 +800,6 @@ router.get("/api/scan-real-arp", authenticate, async (req, res) => {
       return res.status(400).json({ error: "Formato de subred inválido." });
     }
     base = parsedBase;
-  }
-
-  const demoParam = req.query.demo === "true" || req.query.isDemo === "true";
-  const forceRealParam = req.query.demo === "false" || req.query.isDemo === "false";
-  const isCloudEnv = process.env.K_SERVICE !== undefined || isCloudParam;
-
-  if (isCloudEnv && !forceRealParam && demoParam && globalUploadedDevices.length === 0) {
-    const mockDevices = [
-      { ip: `${base}.1`, mac: "10:7B:44:A2:99:11", estado: "OK", ping: 2, vendor: "ZyXEL / Huawei ONT (Puerta de Enlace / Router principal)", hostname: "router-fibra.home" },
-      { ip: `${base}.12`, mac: "90:72:40:7C:E1:9F", estado: "OK", ping: 15, vendor: "Apple, Inc. (iPhone Móvil)", hostname: "iphone-movil-lan" },
-      { ip: `${base}.15`, mac: "00:11:32:8F:A1:AC", estado: "OK", ping: 6, vendor: "Synology Inc. (Servidor NAS Backup)", hostname: "nas-backup.local" },
-      { ip: `${base}.38`, mac: "D4:E4:C4:F3:11:80", nodeType: "TV", estado: "OK", ping: 22, vendor: "Samsung Electronics (Smart TV Living)", hostname: "samsung-tv-sala" },
-      { ip: `${base}.40`, mac: "FE:33:DE:82:11:1C", estado: "OK", ping: 48, vendor: "Sony Interactive (Consola PlayStation 5)", hostname: "ps5-gaming.local" },
-      { ip: `${base}.55`, mac: "84:C8:A0:BB:AB:66", estado: "OK", ping: 1, vendor: "Intel Wi-Fi 6E (Laptop de Trabajo - Este PC)", hostname: "portatil-workstation" },
-      { ip: `${base}.102`, mac: "EC:FA:BC:11:22:33", estado: "OK", ping: 35, vendor: "Hewlett-Packard (Impresora Oficina HP LaserJet)", hostname: "impresora-oficina.local" }
-    ];
-
-    const mockDevicesWithSerials = mockDevices.map((d) => {
-      const isLocalHost = d.vendor.toLowerCase().includes("este pc") || d.hostname.includes("workstation");
-      return {
-        ...d,
-        serialNumber: isLocalHost ? getHostSerialNumber() : generateSerialNumberForMac(d.mac, d.vendor)
-      };
-    });
-    return res.json({ devices: mockDevicesWithSerials });
   }
 
   const isWindows = process.platform === "win32";
@@ -793,8 +866,8 @@ router.get("/api/scan-real-arp", authenticate, async (req, res) => {
           ip: entry.ip,
           mac: entry.mac,
           estado: "OK",
-          ping: isRouterIp ? 2 : 4,
-          vendor: isRouterIp ? "Gateway / Router principal" : getVendorByMac(entry.mac)
+          ping: null,
+          vendor: isRouterIp ? "Gateway / Router" : getVendorByMac(entry.mac)
         });
       }
 
@@ -805,7 +878,7 @@ router.get("/api/scan-real-arp", authenticate, async (req, res) => {
               ip: up.ip,
               mac: up.mac || "00:00:00:00:00:00",
               estado: "OK",
-              ping: up.ping || 4,
+              ping: up.ping ?? null,
               vendor: up.vendor || getVendorByMac(up.mac),
               hostname: up.hostname
             });
@@ -813,26 +886,14 @@ router.get("/api/scan-real-arp", authenticate, async (req, res) => {
         }
       }
 
-      const thisPcTargetIp = localPcIp && localPcIp.startsWith(base + ".") ? localPcIp : `${base}.55`;
-      if (!devices.some((d) => d.ip === thisPcTargetIp)) {
+      if (localPcIp && !devices.some((d) => d.ip === localPcIp)) {
         devices.push({
-          ip: thisPcTargetIp,
-          mac: localPcMac && localPcMac !== "00:00:00:00:00:00" ? localPcMac.toUpperCase() : "84:C8:A0:BB:AB:66",
+          ip: localPcIp,
+          mac: localPcMac && localPcMac !== "00:00:00:00:00:00" ? localPcMac.toUpperCase() : "—",
           estado: "OK",
           ping: 1,
-          vendor: "Intel (Este PC)",
-          hostname: os.hostname() || "este-pc-portatil"
-        });
-      }
-
-      if (!devices.some((d) => d.ip === `${base}.1` || d.ip === `${base}.254`)) {
-        devices.push({
-          ip: `${base}.1`,
-          mac: "10:7B:44:A2:99:11",
-          estado: "OK",
-          ping: 2,
-          vendor: "Gateway / Router principal",
-          hostname: "router-fibra.lan"
+          vendor: "Host Local (Este Servidor)",
+          hostname: os.hostname() || localPcIp
         });
       }
 
@@ -842,10 +903,7 @@ router.get("/api/scan-real-arp", authenticate, async (req, res) => {
           const finalVendor =
             onlineVendor && onlineVendor !== "Dispositivo de Red Activo" ? onlineVendor : device.vendor || "Dispositivo de Red Activo";
           const hostname = await resolveHostname(device.ip, device.mac, finalVendor);
-          const isLocalHost =
-            (localPcIp && device.ip === localPcIp) ||
-            device.hostname === os.hostname() ||
-            finalVendor.toLowerCase().includes("este pc");
+          const isLocalHost = Boolean(localPcIp && device.ip === localPcIp);
           const serialNumber = isLocalHost ? getHostSerialNumber() : generateSerialNumberForMac(device.mac, finalVendor);
           const realPing = await getRealPing(device.ip, 1);
           return {
@@ -853,20 +911,29 @@ router.get("/api/scan-real-arp", authenticate, async (req, res) => {
             hostname: hostname || device.hostname || "",
             vendor: finalVendor,
             serialNumber,
-            ping: realPing !== null ? realPing : device.ping
+            ping: realPing !== null ? realPing : (isLocalHost ? 1 : device.ping)
           };
         })
       );
 
-      res.json({ devices: resolvedDevices, detectedBase: base });
-    } catch {
-      res.json({
-        devices: [
-          { ip: `${base}.1`, mac: "10:7B:44:A2:99:11", estado: "OK", ping: 2, vendor: "Gateway / Router principal", hostname: "router-fibra.lan" },
-          { ip: `${base}.55`, mac: "84:C8:A0:BB:AB:66", estado: "OK", ping: 1, vendor: "Intel (Este PC)", hostname: os.hostname() || "este-pc-portatil" }
-        ],
-        detectedBase: base
-      });
+      if (resolvedDevices.length > 0) {
+        try {
+          const { recordSlaObservations } = await import("../slaReportService");
+          recordSlaObservations(
+            resolvedDevices.map((d: any) => ({
+              ip: d.ip,
+              host: d.hostname,
+              tipo: d.vendor,
+              estado: d.estado,
+              ping: d.ping ?? null
+            }))
+          );
+        } catch {}
+      }
+
+      res.json({ devices: resolvedDevices, detectedBase: base, isRealScan: true });
+    } catch (err: any) {
+      res.status(500).json({ devices: [], detectedBase: base, isRealScan: true, error: err?.message || "Error al ejecutar escaneo ARP." });
     }
   });
 });
@@ -884,8 +951,8 @@ router.post("/api/diagnose", authenticate, async (req, res) => {
     const okDevices = rawDevices.filter((d: any) => d && d.estado === "OK");
     const downDevices = rawDevices.filter((d: any) => d && d.estado === "Caído" && d.mac !== "—");
     const activePings = okDevices.map((d: any) => d.ping).filter((p: any) => typeof p === "number") as number[];
-    const avgPing = activePings.length > 0 ? (activePings.reduce((a, b) => a + b, 0) / activePings.length).toFixed(1) : "8.5";
-    const maxPing = activePings.length > 0 ? Math.max(...activePings).toFixed(0) : "15";
+    const avgPing = activePings.length > 0 ? (activePings.reduce((a, b) => a + b, 0) / activePings.length).toFixed(1) : "N/A";
+    const maxPing = activePings.length > 0 ? Math.max(...activePings).toFixed(0) : "N/A";
 
     const heavyConsumers = rawDevices
       .filter((d: any) => d && ((d.consumoDownload || 0) > 1 || (d.totalConsumido || 0) > 10))

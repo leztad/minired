@@ -205,16 +205,16 @@ export default function BandwidthMonitor({
             <div className="flex justify-between items-center mb-3">
               <h3 className="text-xs font-semibold uppercase text-slate-400 font-display flex items-center gap-1.5">
                 <Activity className="h-4 w-4 text-cyan-400 animate-pulse" />
-                Flujo de Tráfico LAN en Tiempo Real (Mbps)
+                Flujo de Tráfico Real en Tiempo Real (Mbps)
               </h3>
               <span className="text-[9px] bg-slate-950 px-2 py-0.5 rounded-sm border border-slate-850 font-mono text-slate-500">
-                LÍMITES: 0 - {Math.round(maxTrafficVal)} Mbps
+                MEDICIÓN OS RX/TX • ESCALA: 0 - {Math.round(maxTrafficVal)} Mbps
               </span>
             </div>
 
             {bandwidthHistory.length === 0 ? (
-              <div className="h-32 flex items-center justify-center text-slate-500">
-                Esperando datos de tráfico. Por favor inicialice un escaneo.
+              <div className="h-32 flex items-center justify-center text-slate-500 text-xs">
+                Esperando muestras reales de tráfico de las interfaces de red...
               </div>
             ) : (
               <div className="relative w-full">
@@ -283,12 +283,12 @@ export default function BandwidthMonitor({
           <div>
             <h3 className="text-xs font-semibold uppercase text-slate-400 font-display mb-3 border-b border-slate-850 pb-2 flex items-center gap-1.5">
               <Zap className="h-4 w-4 text-cyan-400" />
-              Generador de Tráfico LAN de Prueba
+              Inyector Manual de Prueba (Laboratorio)
             </h3>
 
             {activeDevices.length === 0 ? (
               <p className="text-slate-500 text-xs text-center py-8">
-                Debe realizar un escaneo en red para detectar hosts activos antes de inyectar tráfico de prueba.
+                Debe realizar un escaneo en red para detectar hosts activos antes de probar alertas de umbral.
               </p>
             ) : (
               <div className="space-y-3">

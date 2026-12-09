@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authenticate, type AuthenticatedRequest } from "../authMiddleware";
 import { recordAuditEvent } from "../auditTrailService";
+import { isBlockedLoopbackOrMetadata, isValidHostnameOrIp } from "../utils/networkValidators";
 import {
   getMaintenanceWindows,
   saveMaintenanceWindow,
@@ -91,11 +92,22 @@ router.get("/api/maintenance/check/:ip", (req, res) => {
 // ==========================================
 router.post("/api/ssl/audit", async (req, res) => {
   try {
-    const { host, port } = req.body;
-    if (!host) {
+    const { host, port } = req.body || {};
+    if (!host || typeof host !== "string") {
       return res.status(400).json({ error: "Host o dirección IP requerida para auditar SSL." });
     }
-    const result = await auditCertificate(host, port ? Number(port) : 443);
+    const cleanHost = host.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "").split(":")[0];
+    if (!isValidHostnameOrIp(cleanHost)) {
+      return res.status(400).json({ error: "Formato de host o IP inválido." });
+    }
+    if (isBlockedLoopbackOrMetadata(cleanHost)) {
+      return res.status(400).json({ error: "Destino restringido por seguridad (loopback o metadata)." });
+    }
+    const targetPort = port !== undefined ? Number(port) : 443;
+    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+      return res.status(400).json({ error: "Puerto TLS inválido." });
+    }
+    const result = await auditCertificate(cleanHost, targetPort);
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message || "Error al auditar certificado TLS." });
@@ -108,11 +120,19 @@ router.get("/api/ssl/monitored", (_req, res) => {
 
 router.post("/api/ssl/monitored", (req, res) => {
   try {
-    const { host, port, label } = req.body;
-    if (!host) {
+    const { host, port, label } = req.body || {};
+    if (!host || typeof host !== "string") {
       return res.status(400).json({ error: "Host o dominio requerido." });
     }
-    const sites = addMonitoredSslSite(host, port ? Number(port) : 443, label);
+    const cleanHost = host.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "").split(":")[0];
+    if (!isValidHostnameOrIp(cleanHost) || isBlockedLoopbackOrMetadata(cleanHost)) {
+      return res.status(400).json({ error: "Host inválido o restringido por seguridad." });
+    }
+    const targetPort = port !== undefined ? Number(port) : 443;
+    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+      return res.status(400).json({ error: "Puerto TLS inválido." });
+    }
+    const sites = addMonitoredSslSite(cleanHost, targetPort, label);
     res.json({ success: true, sites });
   } catch (err: any) {
     res.status(500).json({ error: err.message });

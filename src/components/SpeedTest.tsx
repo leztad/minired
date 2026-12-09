@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Gauge, RefreshCw, HardDriveDownload, HardDriveUpload,
-  Clock, Server, Globe, Sparkles, Play, ChevronRight, CheckCircle2, Copy
+  Clock, Server, Globe, Sparkles, Play, Copy, AlertTriangle
 } from 'lucide-react';
 import { asyncGetItem, asyncSetItem } from '../utils/storageUtils';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface SpeedTestRecord {
   id: string;
@@ -24,53 +25,29 @@ export default function SpeedTest({ onAddLog }: SpeedTestProps) {
   const [isRunning, setIsRunning] = useState(false);
   const [testStage, setTestStage] = useState<'idle' | 'concting' | 'ping' | 'download' | 'upload' | 'completed'>('idle');
   const [progress, setProgress] = useState(0); // 0 to 100
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   
-  // Real-time animated values
+  // Real-time measured values
   const [ping, setPing] = useState(0);
   const [jitter, setJitter] = useState(0);
   const [download, setDownload] = useState(0);
   const [upload, setUpload] = useState(0);
   
   // Custom configs
-  const [selectedProvider, setSelectedProvider] = useState('Sonda de Red Unificada (ISP Local)');
-  const [selectedServer, setSelectedServer] = useState('Buenos Aires - Telecom Argentina');
+  const [selectedProvider, setSelectedProvider] = useState('Enlace Activo RedMonitor');
+  const [selectedServer, setSelectedServer] = useState('Nodo Local Express (TCP/HTTP)');
   const [recentTests, setRecentTests] = useState<SpeedTestRecord[]>(() => {
     try {
       const saved = localStorage.getItem('redmonitor_speedtests');
-      return saved ? JSON.parse(saved) : [
-        {
-          id: 'test-1',
-          timestamp: new Date(Date.now() - 3600000 * 2).toLocaleString('es-ES'),
-          provider: 'Sonda de Red Unificada (ISP Local)',
-          server: 'Buenos Aires - Telecom Argentina',
-          ping: 11,
-          jitter: 2,
-          download: 524.3,
-          upload: 240.5
-        },
-        {
-          id: 'test-2',
-          timestamp: new Date(Date.now() - 3600000 * 24).toLocaleString('es-ES'),
-          provider: 'Sonda de Red Unificada (ISP Local)',
-          server: 'Buenos Aires - Telecom Argentina',
-          ping: 15,
-          jitter: 4,
-          download: 498.1,
-          upload: 215.8
-        }
-      ];
+      return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
 
   const [copiedResultId, setCopiedResultId] = useState<string | null>(null);
-  
-  // Gauge variables
-  const [gaugeValue, setGaugeValue] = useState(0); // value represented in the gauge index (0 to 1000 Mbps scale)
-
-  const requestRef = useRef<any>(null);
-  const stageTimeoutRef = useRef<any>(null);
+  const [gaugeValue, setGaugeValue] = useState(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -81,222 +58,190 @@ export default function SpeedTest({ onAddLog }: SpeedTestProps) {
     });
     return () => {
       mounted = false;
+      abortControllerRef.current?.abort();
     };
   }, []);
 
-  // Persistence callback
   useEffect(() => {
     asyncSetItem('redmonitor_speedtests', recentTests);
   }, [recentTests]);
 
-  // Handle speed test lifecycle
-  const runSpeedTest = () => {
+  const runSpeedTest = async () => {
     if (isRunning) return;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setIsRunning(true);
+    setErrorMsg(null);
     setTestStage('concting');
-    setProgress(0);
+    setProgress(10);
     setPing(0);
     setJitter(0);
     setDownload(0);
     setUpload(0);
     setGaugeValue(0);
 
-    onAddLog(`⚡ Test de Velocidad iniciado usando el servidor '${selectedServer}'...`, 'info');
+    onAddLog(`⚡ Iniciando prueba real de ancho de banda contra '${selectedServer}'...`, 'info');
 
-    // Stage 1: Connecting (2 seconds)
-    let currentProg = 0;
-    const interval = setInterval(() => {
-      currentProg += 2;
-      setProgress(Math.min(currentProg, 100));
-      if (currentProg >= 100) {
-        clearInterval(interval);
-        startPingStage();
+    try {
+      // Stage 1: Handshake warm-up
+      const warmRes = await apiFetch(`/api/tools/speedtest/ping?t=${Date.now()}`, {
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (!warmRes.ok) {
+        throw new Error(`El servidor respondió HTTP ${warmRes.status} durante la conexión inicial.`);
       }
-    }, 40);
-  };
+      setProgress(100);
 
-  const startPingStage = () => {
-    setTestStage('ping');
-    setProgress(0);
-    
-    // Kick off real ping/jitter measurement in background if online
-    let realResult: { ping: number; jitter: number } | null = null;
-    if (navigator.onLine) {
-      const measureReal = async () => {
-        const pings: number[] = [];
-        const testUrl = "https://cloudflare.com/cdn-cgi/trace";
-        
-        // Warm up connection
-        try {
-          await fetch(testUrl, { method: 'HEAD', cache: 'no-store', mode: 'no-cors' });
-        } catch (e) {}
+      // Stage 2: Real HTTP Ping & Jitter (5 samples)
+      setTestStage('ping');
+      setProgress(0);
+      const rtts: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        const res = await apiFetch(`/api/tools/speedtest/ping?t=${Date.now()}-${i}`, {
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        if (!res.ok) throw new Error(`Fallo en sonda de latencia (HTTP ${res.status}).`);
+        await res.json();
+        const rtt = Math.max(1, Math.round(performance.now() - t0));
+        rtts.push(rtt);
 
-        for (let i = 0; i < 4; i++) {
-          const start = performance.now();
-          try {
-            await fetch(`${testUrl}?t=${Date.now()}-${i}`, {
-              method: 'GET',
-              cache: 'no-store',
-              mode: 'no-cors',
-              credentials: 'omit'
-            });
-            const end = performance.now();
-            pings.push(Math.round(end - start));
-          } catch (e) {}
-          await new Promise(r => setTimeout(r, 100));
+        const avgSoFar = Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length);
+        let diffSum = 0;
+        for (let j = 1; j < rtts.length; j++) {
+          diffSum += Math.abs(rtts[j] - rtts[j - 1]);
         }
+        const jitterSoFar = rtts.length > 1 ? Math.round(diffSum / (rtts.length - 1)) : 0;
 
-        if (pings.length > 0) {
-          const avgPing = Math.round(pings.reduce((a, b) => a + b, 0) / pings.length);
-          let sumDiff = 0;
-          for (let i = 1; i < pings.length; i++) {
-            sumDiff += Math.abs(pings[i] - pings[i - 1]);
+        setPing(avgSoFar);
+        setJitter(jitterSoFar);
+        setGaugeValue(Math.min(1000, avgSoFar * 5));
+        setProgress(Math.round(((i + 1) / 5) * 100));
+      }
+
+      const finalPing = Math.max(1, Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length));
+      let jitterDiffSum = 0;
+      for (let j = 1; j < rtts.length; j++) {
+        jitterDiffSum += Math.abs(rtts[j] - rtts[j - 1]);
+      }
+      const finalJitter = rtts.length > 1 ? Math.round(jitterDiffSum / (rtts.length - 1)) : 0;
+      setPing(finalPing);
+      setJitter(finalJitter);
+
+      // Stage 3: Real Streamed Download Throughput (6 MB payload)
+      setTestStage('download');
+      setProgress(0);
+      setGaugeValue(0);
+
+      const downloadTargetBytes = 6 * 1024 * 1024;
+      const dlStart = performance.now();
+      const dlRes = await apiFetch(`/api/tools/speedtest/download?bytes=${downloadTargetBytes}&t=${Date.now()}`, {
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (!dlRes.ok) {
+        throw new Error(`Error en prueba de descarga (HTTP ${dlRes.status}).`);
+      }
+
+      let receivedBytes = 0;
+      if (dlRes.body && typeof dlRes.body.getReader === 'function') {
+        const reader = dlRes.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            receivedBytes += value.byteLength;
+            const elapsedSec = Math.max(0.005, (performance.now() - dlStart) / 1000);
+            const liveMbps = Number(((receivedBytes * 8) / elapsedSec / 1_000_000).toFixed(1));
+            setDownload(liveMbps);
+            setGaugeValue(liveMbps);
+            setProgress(Math.min(99, Math.round((receivedBytes / downloadTargetBytes) * 100)));
           }
-          const calculatedJitter = pings.length > 1 ? Math.round(sumDiff / (pings.length - 1)) : 1;
-          realResult = { ping: Math.max(1, avgPing), jitter: Math.max(1, calculatedJitter) };
         }
-      };
-      measureReal().catch(() => {});
-    }
-
-    let step = 0;
-    const interval = setInterval(() => {
-      step += 1;
-      // Fluctuate Ping & Jitter
-      const tempPing = Math.round(5 + Math.random() * 8);
-      const tempJitter = Math.round(1 + Math.random() * 3);
-      setPing(tempPing);
-      setJitter(tempJitter);
-      setGaugeValue(tempPing * 10); // temporary visual bounce
-      setProgress(Math.min(step * 5, 100));
-
-      if (step >= 20) {
-        clearInterval(interval);
-        const finalPing = realResult ? realResult.ping : Math.round(8 + Math.random() * 6);
-        const finalJitter = realResult ? realResult.jitter : Math.round(2 + Math.random() * 2);
-        setPing(finalPing);
-        setJitter(finalJitter);
-        startDownloadStage(finalPing, finalJitter);
-      }
-    }, 100);
-  };
-
-  const startDownloadStage = (finalPing: number, finalJitter: number) => {
-    setTestStage('download');
-    setProgress(0);
-    
-    // Choose a high performance target, e.g. around 450-930 Mbps
-    const targetDownloadBase = 450 + Math.random() * 480; 
-    let realDownloadMbps: number | null = null;
-
-    // Kick off real download test in background if online
-    if (navigator.onLine) {
-      const measureDownload = async () => {
-        // Fetch a known public resource that is large enough to measure speed but small enough to be fast (React-DOM production, ~120KB)
-        const testUrl = "https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js";
-        const start = performance.now();
-        try {
-          const res = await fetch(`${testUrl}?t=${Date.now()}`, { cache: 'no-store' });
-          if (res.ok) {
-            const blob = await res.blob();
-            const end = performance.now();
-            const durationSec = (end - start) / 1000;
-            if (durationSec > 0.02) {
-              const sizeBytes = blob.size;
-              const speedBps = (sizeBytes * 8) / durationSec;
-              const speedMbps = speedBps / (1000 * 1000);
-              realDownloadMbps = Math.max(1, Math.round(speedMbps * 10) / 10);
-            }
-          }
-        } catch (e) {}
-      };
-      measureDownload().catch(() => {});
-    }
-
-    let step = 0;
-    const interval = setInterval(() => {
-      step += 1;
-      const currentProgressRatio = step / 40; // 4 seconds total
-      setProgress(Math.min(Math.round(currentProgressRatio * 100), 100));
-
-      const activeMax = realDownloadMbps ? realDownloadMbps : targetDownloadBase;
-
-      // Ease-in speed climbing
-      let tempSpeed = 0;
-      if (step < 10) {
-        tempSpeed = activeMax * (step / 10) * 0.7;
       } else {
-        tempSpeed = activeMax * (0.9 + Math.random() * 0.15);
-      }
-      
-      const fixedSpeed = parseFloat(tempSpeed.toFixed(1));
-      setDownload(fixedSpeed);
-      setGaugeValue(fixedSpeed);
-
-      if (step >= 40) {
-        clearInterval(interval);
-        const finalDownload = realDownloadMbps ? realDownloadMbps : parseFloat(targetDownloadBase.toFixed(1));
-        setDownload(finalDownload);
-        startUploadStage(finalPing, finalJitter, finalDownload);
-      }
-    }, 100);
-  };
-
-  const startUploadStage = (finalPing: number, finalJitter: number, finalDownload: number) => {
-    setTestStage('upload');
-    setProgress(0);
-    setGaugeValue(0);
-
-    // Upload speeds typically asymmetric (40% to 75% of download bandwidth)
-    const targetUploadBase = finalDownload > 1 ? (finalDownload * (0.4 + Math.random() * 0.35)) : (180 + Math.random() * 160);
-    const maxUpload = Math.max(1, parseFloat(targetUploadBase.toFixed(1)));
-    let step = 0;
-
-    const interval = setInterval(() => {
-      step += 1;
-      const currentProgressRatio = step / 40; // 4 seconds total
-      setProgress(Math.min(Math.round(currentProgressRatio * 100), 100));
-
-      // Ease-in upload speed
-      let tempSpeed = 0;
-      if (step < 10) {
-        tempSpeed = maxUpload * (step / 10) * 0.7;
-      } else {
-        tempSpeed = maxUpload * (0.91 + Math.random() * 0.12);
+        const buf = await dlRes.arrayBuffer();
+        receivedBytes = buf.byteLength;
       }
 
-      const fixedSpeed = parseFloat(tempSpeed.toFixed(1));
-      setUpload(fixedSpeed);
-      setGaugeValue(fixedSpeed);
+      const totalDlSec = Math.max(0.005, (performance.now() - dlStart) / 1000);
+      const finalDownload = Number(((receivedBytes * 8) / totalDlSec / 1_000_000).toFixed(1));
+      setDownload(finalDownload);
+      setGaugeValue(finalDownload);
+      setProgress(100);
 
-      if (step >= 40) {
-        clearInterval(interval);
-        const finalUpload = parseFloat(maxUpload.toFixed(1));
-        setUpload(finalUpload);
-        finishSpeedTest(finalPing, finalJitter, finalDownload, finalUpload);
+      // Stage 4: Real Chunked Binary Upload Throughput (4 x 1 MB = 4 MB)
+      setTestStage('upload');
+      setProgress(0);
+      setGaugeValue(0);
+
+      const chunkCount = 4;
+      const chunkBytes = 1024 * 1024;
+      const payload = new Uint8Array(chunkBytes);
+      for (let i = 0; i < payload.length; i += 4) {
+        payload[i] = (i * 31) & 0xff;
       }
-    }, 100);
-  };
 
-  const finishSpeedTest = (finalPing: number, finalJitter: number, finalDownload: number, finalUpload: number) => {
-    setTestStage('completed');
-    setIsRunning(false);
-    setGaugeValue(0);
+      let uploadedBytes = 0;
+      let totalUploadServerMs = 0;
+      const ulWallStart = performance.now();
 
-    const newRecord: SpeedTestRecord = {
-      id: `test-${Date.now()}`,
-      timestamp: new Date().toLocaleString('es-ES'),
-      provider: selectedProvider,
-      server: selectedServer,
-      ping: finalPing,
-      jitter: finalJitter,
-      download: finalDownload,
-      upload: finalUpload
-    };
+      for (let c = 0; c < chunkCount; c++) {
+        const ulRes = await apiFetch(`/api/tools/speedtest/upload?c=${c}&t=${Date.now()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: payload,
+          signal: controller.signal
+        });
+        if (!ulRes.ok) {
+          throw new Error(`Error en prueba de subida (HTTP ${ulRes.status}).`);
+        }
+        const ulData = await ulRes.json();
+        uploadedBytes += Number(ulData.receivedBytes) || chunkBytes;
+        totalUploadServerMs += Number(ulData.elapsedMs) || 1;
 
-    setRecentTests(prev => [newRecord, ...prev]);
+        const elapsedUlSec = Math.max(0.005, (performance.now() - ulWallStart) / 1000);
+        const liveUlMbps = Number(((uploadedBytes * 8) / elapsedUlSec / 1_000_000).toFixed(1));
+        setUpload(liveUlMbps);
+        setGaugeValue(liveUlMbps);
+        setProgress(Math.round(((c + 1) / chunkCount) * 100));
+      }
 
-    onAddLog(`🚀 Prueba de velocidad en servidor local exitosa: Bajada: ${finalDownload} Mbps | Subida: ${finalUpload} Mbps | Latencia: ${finalPing} ms (Jitter: ${finalJitter} ms).`, 'success');
+      const ulWallSec = Math.max(0.005, (performance.now() - ulWallStart) / 1000);
+      const serverSec = Math.max(0.005, totalUploadServerMs / 1000);
+      const effectiveSec = Math.max(ulWallSec, serverSec);
+      const finalUpload = Number(((uploadedBytes * 8) / effectiveSec / 1_000_000).toFixed(1));
+      setUpload(finalUpload);
+
+      setTestStage('completed');
+      setIsRunning(false);
+      setGaugeValue(0);
+
+      const newRecord: SpeedTestRecord = {
+        id: `test-${Date.now()}`,
+        timestamp: new Date().toLocaleString('es-ES'),
+        provider: selectedProvider,
+        server: selectedServer,
+        ping: finalPing,
+        jitter: finalJitter,
+        download: finalDownload,
+        upload: finalUpload
+      };
+
+      setRecentTests(prev => [newRecord, ...prev]);
+      onAddLog(`🚀 Medición real completada: Bajada: ${finalDownload} Mbps | Subida: ${finalUpload} Mbps | Ping: ${finalPing} ms (Jitter: ${finalJitter} ms).`, 'success');
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      const msg = err?.message || 'Error ejecutando la prueba real de rendimiento.';
+      setErrorMsg(msg);
+      setTestStage('idle');
+      setIsRunning(false);
+      setGaugeValue(0);
+      onAddLog(`❌ Error en Speed Test: ${msg}`, 'error');
+    }
   };
 
   const clearTestHistory = () => {
@@ -323,7 +268,6 @@ Jitter: ${record.jitter} ms
 
   // Compute SVG needle and glow position based on gaugeValue (0 to 1000 Mbps)
   const computeAngle = (val: number) => {
-    // Speedometre goes from -220 degrees to 40 degrees
     const capped = Math.min(Math.max(val, 0), 1000);
     const percentage = capped / 1000;
     return -210 + percentage * 240; 
@@ -337,13 +281,20 @@ Jitter: ${record.jitter} ms
       {/* HEADER CARD */}
       <div className="bg-[#0B1120]/40 border border-slate-800/80 p-3.5 rounded-md">
         <span className="text-[10px] font-bold uppercase tracking-widest text-cyan-400 font-mono flex items-center gap-1.5">
-          <Gauge className="h-3.5 w-3.5" /> TESTER DE VELOCIDAD INTEGRADO / SPEED TEST
+          <Gauge className="h-3.5 w-3.5" /> TESTER DE VELOCIDAD INTEGRADO / SPEED TEST REAL HTTP
         </span>
-        <h2 className="text-sm font-bold text-slate-200 mt-2">Medidor Métrico de Calidad de Ancho de Banda LAN y WAN</h2>
+        <h2 className="text-sm font-bold text-slate-200 mt-2">Medidor Real de Rendimiento de Enlace hacia el Nodo RedMonitor</h2>
         <p className="text-[11px] text-slate-500 font-sans mt-1">
-          Mida latencia local, Jitter de transmisión, ancho de banda saturado, velocidades medias de descarga y subida de paquetes directos.
+          Mide latencia HTTP real, fluctuación (jitter) y tasa de transferencia binaria de bajada y subida contra el backend activo sin valores sintéticos.
         </p>
       </div>
+
+      {errorMsg && (
+        <div className="bg-rose-950/30 border border-rose-500/40 rounded-md p-3 text-xs text-rose-300 flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         
@@ -355,17 +306,14 @@ Jitter: ${record.jitter} ms
             <div className="flex items-center gap-2 w-full sm:w-auto">
               <Server className="h-4 w-4 text-cyan-400 shrink-0" />
               <div className="text-left">
-                <span className="text-[9px] text-slate-500 block uppercase font-bold leading-none mb-0.5">Servidor de Prueba</span>
+                <span className="text-[9px] text-slate-500 block uppercase font-bold leading-none mb-0.5">Destino de Medición</span>
                 <select 
                   value={selectedServer}
                   onChange={(e) => setSelectedServer(e.target.value)}
                   disabled={isRunning}
                   className="bg-slate-950 border border-slate-800/50 rounded px-2 py-1 font-semibold text-slate-350 focus:outline-hidden focus:border-cyan-500 text-[11px] disabled:opacity-50"
                 >
-                  <option value="Buenos Aires - Telecom Argentina">Buenos Aires - Telecom Argentina (10G)</option>
-                  <option value="Santiago de Chile - Entel Soluciones">Santiago de Chile - Entel (10G)</option>
-                  <option value="São Paulo - Hostinger International">São Paulo - Hostinger Core (40G)</option>
-                  <option value="Miami, FL - Cloudflare Anycast">Miami, FL - Cloudflare Edge (100G)</option>
+                  <option value="Nodo Local Express (TCP/HTTP)">Nodo Local Express RedMonitor (HTTP Stream)</option>
                 </select>
               </div>
             </div>
@@ -373,13 +321,13 @@ Jitter: ${record.jitter} ms
             <div className="flex items-center gap-2 w-full sm:w-auto">
               <Globe className="h-4 w-4 text-amber-500 shrink-0" />
               <div className="text-left w-full sm:w-auto">
-                <span className="text-[9px] text-slate-500 block uppercase font-bold leading-none mb-0.5">Proveedor (ISP)</span>
+                <span className="text-[9px] text-slate-500 block uppercase font-bold leading-none mb-0.5">Etiqueta de Enlace / ISP</span>
                 <input
                   type="text"
                   value={selectedProvider}
                   onChange={(e) => setSelectedProvider(e.target.value)}
                   disabled={isRunning}
-                  placeholder="Ej. Fibertel / Claro"
+                  placeholder="Ej. Red LAN Gigabit / Fibra"
                   className="bg-slate-950 border border-slate-800/50 rounded px-2.5 py-1 text-slate-300 font-semibold focus:outline-hidden focus:border-cyan-500 text-[11px] w-full sm:w-48 disabled:opacity-50"
                 />
               </div>
@@ -617,7 +565,7 @@ Jitter: ${record.jitter} ms
           <div className="bg-slate-950 p-2.5 border border-slate-800/50 rounded-xs mt-3 text-[10px] text-slate-500 space-y-1 font-mono">
             <span className="text-[10px] font-semibold text-slate-400 block uppercase font-sans mb-1">Nota del sistema:</span>
             <p className="leading-tight font-sans text-slate-500">
-              Las velocidades de bajada (Download) y subida (Upload) simulan la respuesta física de tu interfaz <strong className="text-slate-350">{selectedProvider.split(' ')[0]}</strong> ante ráfagas TCP multicadena.
+              Las mediciones de latencia, bajada (6 MB HTTP stream) y subida (4 MB binarios) miden la transferencia real hacia el nodo RedMonitor en el enlace <strong className="text-slate-350">{selectedProvider.split(' ')[0]}</strong>.
             </p>
           </div>
         </div>

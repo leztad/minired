@@ -31,6 +31,16 @@ interface EnvironmentInfo {
   freeMemoryGB: string;
 }
 
+interface SystemChecks {
+  usersDbWritable: boolean;
+  updatesHistoryWritable: boolean;
+  expressPort: number;
+  expressListening: boolean;
+  pingBinaryAvailable: boolean;
+  socketStatsBinaryAvailable: boolean;
+  nmapBinaryAvailable: boolean;
+}
+
 interface UpdateTask {
   status: 'idle' | 'downloading' | 'verifying' | 'extracting' | 'applying' | 'restarting' | 'completed' | 'failed';
   progress: number;
@@ -43,6 +53,9 @@ interface UpdateTask {
 export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: SystemUpdatesPanelProps) {
   const [activeTab, setActiveTab] = useState<'panel' | 'historial' | 'diagnostico_entorno'>('panel');
   const [currentVersion, setCurrentVersion] = useState<string>('1.3.2');
+  const [releaseDate, setReleaseDate] = useState<string | null>(null);
+  const [gitInfo, setGitInfo] = useState<{ branch: string | null; commit: string | null }>({ branch: null, commit: null });
+  const [systemChecks, setSystemChecks] = useState<SystemChecks | null>(null);
   const [envInfo, setEnvInfo] = useState<EnvironmentInfo | null>(null);
   const [updateHistory, setUpdateHistory] = useState<UpdateHistoryItem[]>([]);
   
@@ -55,7 +68,6 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
   const [latestUpdateInfo, setLatestUpdateInfo] = useState<any | null>(null);
   const [updateChecked, setUpdateChecked] = useState<boolean>(false);
 
-  // Updating simulation state
   const [updating, setUpdating] = useState<boolean>(false);
   const [updateTask, setUpdateTask] = useState<UpdateTask>({
     status: 'idle',
@@ -80,6 +92,9 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
             onVersionUpdate(data.version);
           }
         }
+        if ('releaseDate' in data) setReleaseDate(data.releaseDate);
+        if (data.git) setGitInfo(data.git);
+        if (data.checks) setSystemChecks(data.checks);
         if (data.environment) {
           setEnvInfo(data.environment);
         }
@@ -94,7 +109,6 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
 
   useEffect(() => {
     fetchVersionAndStats();
-    // Periodically sync stats
     const timer = setInterval(fetchVersionAndStats, 10000);
     return () => {
       clearInterval(timer);
@@ -116,32 +130,25 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
     setChecking(true);
     setUpdateChecked(false);
     const targetChannel = channelOverride || selectedChannel;
-    
-    // Save preference
     localStorage.setItem('redmonitor_update_channel', targetChannel);
 
     try {
       const res = await apiFetch(`/api/system/check-updates?channel=${targetChannel}`);
       const data = await res.json();
-      
-      // Artificial delay for premium network sweep checking look
-      setTimeout(() => {
-        setChecking(false);
-        setUpdateChecked(true);
-        if (data) {
-          setUpdateAvailable(data.available);
-          setLatestUpdateInfo(data);
-          
-          if (data.available) {
-            onAddLog(`✨ Nueva actualización detectada: versión v${data.latestVersion} disponible en el canal ${targetChannel}`, 'info');
-          } else {
-            onAddLog(`✅ El sistema se encuentra actualizado a la última versión (v${currentVersion}) en el canal ${targetChannel}`, 'success');
-          }
-        }
-      }, 1000);
-    } catch (err) {
       setChecking(false);
-      onAddLog('Error al conectar con el servidor de actualizaciones', 'error');
+      setUpdateChecked(true);
+      if (data) {
+        setUpdateAvailable(!!data.available);
+        setLatestUpdateInfo(data);
+        if (data.available) {
+          onAddLog(`✨ Nueva actualización detectada: versión v${data.latestVersion} disponible en el canal ${targetChannel}`, 'info');
+        } else {
+          onAddLog(data.notes || `✅ Sistema en v${currentVersion} (${targetChannel}).`, 'success');
+        }
+      }
+    } catch {
+      setChecking(false);
+      onAddLog('Error al consultar estado de actualizaciones', 'error');
     }
   };
 
@@ -160,11 +167,13 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
           setUpdating(false);
           setUpdateAvailable(false);
           onAddLog(`🎉 ¡Actualización instalada con éxito! Nueva versión v${task.targetVersion} activa.`, 'success');
-          fetchVersionAndStats(); // Refresh local states
-        } else if (task.status === 'failed') {
+          fetchVersionAndStats();
+        } else if (task.status === 'failed' || task.status === 'idle') {
           clearInterval(pollingIntervalRef.current);
           setUpdating(false);
-          onAddLog(`❌ Error durante el proceso de actualización del sistema: ${task.error || 'Sustitución fallida'}`, 'error');
+          if (task.error) {
+            onAddLog(`❌ Error durante el proceso de actualización: ${task.error}`, 'error');
+          }
         }
       } catch (err) {
         console.error("Error polling update status:", err);
@@ -177,28 +186,30 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
     if (!latestUpdateInfo) return;
     
     setUpdating(true);
-    onAddLog(`⚙️ Iniciando proceso de descarga e instalación en caliente para v${latestUpdateInfo.latestVersion}...`, 'info');
-
     try {
       const res = await apiFetch('/api/system/trigger-update', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           version: latestUpdateInfo.latestVersion,
           channel: latestUpdateInfo.channel
         })
       });
-      const data = await res.json();
-      
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setUpdating(false);
+        onAddLog(data.error || `Actualización remota no disponible (HTTP ${res.status}).`, 'warning');
+        return;
+      }
       if (data && (data.status === 'started' || data.status === 'busy')) {
         setUpdateTask(data.task);
         startStatusPolling();
+      } else {
+        setUpdating(false);
       }
-    } catch (err) {
+    } catch {
       setUpdating(false);
-      onAddLog('Error al enviar solicitud de parche en caliente', 'error');
+      onAddLog('Error al enviar solicitud de actualización al servidor', 'error');
     }
   };
 
@@ -283,10 +294,10 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
               <div className="pt-4 border-t border-slate-850 flex items-center justify-between text-[11px] text-slate-400">
                 <span className="flex items-center gap-1">
                   <Clock className="h-3.5 w-3.5 text-slate-500" />
-                  Último parche: 10/07/2026
+                  Paquete: {releaseDate || 'Actual'}
                 </span>
                 <span className="text-[10px] bg-slate-900 border border-slate-800 px-1.5 py-0.5 rounded font-mono text-slate-400">
-                  BUILD 20260710
+                  {gitInfo.commit ? `GIT ${gitInfo.commit}` : 'LOCAL'}
                 </span>
               </div>
             </div>
@@ -312,9 +323,9 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
                     <option value="developer">🛠️ Developer (Experimental / Alphas)</option>
                   </select>
                   <p className="text-[10px] text-slate-400 italic">
-                    {selectedChannel === 'stable' && "Canal ultra seguro. Lanzamientos estables y auditados."}
-                    {selectedChannel === 'beta' && "Novedades rápidas. Estables para laboratorios y entusiastas."}
-                    {selectedChannel === 'developer' && "Integración contínua. Alphas inestables de compilación directa."}
+                    {selectedChannel === 'stable' && "Canal seguro. Lanzamientos estables."}
+                    {selectedChannel === 'beta' && "Canal de pruebas para laboratorio."}
+                    {selectedChannel === 'developer' && "Canal de compilación directa."}
                   </p>
                 </div>
               </div>
@@ -326,7 +337,7 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
                   className="bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 font-bold border border-cyan-500/30 text-xs py-1 px-3.5 rounded transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3 w-3 ${checking ? 'animate-spin' : ''}`} />
-                  {checking ? 'Buscando...' : 'Buscar parches'}
+                  {checking ? 'Consultando...' : 'Verificar estado'}
                 </button>
               </div>
             </div>
@@ -334,24 +345,30 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
             {/* Integration check banner */}
             <div className="glass-panel p-5 rounded-lg border border-slate-800/80 relative overflow-hidden flex flex-col justify-between">
               <div className="space-y-1">
-                <span className="text-[9px] uppercase tracking-wider font-mono text-slate-500 block">INTEGRIDAD DEL SISTEMA</span>
+                <span className="text-[9px] uppercase tracking-wider font-mono text-slate-500 block">ESTADO VERIFICADO DEL HOST</span>
                 <div className="space-y-1.5 pt-1.5">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-400 flex items-center gap-1"><ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Binarios RedMonitor</span>
-                    <span className="font-mono text-emerald-400 font-bold">Verificado</span>
+                    <span className="text-slate-400 flex items-center gap-1"><ShieldCheck className={`h-3.5 w-3.5 ${systemChecks?.pingBinaryAvailable ? 'text-emerald-400' : 'text-amber-400'}`} /> Utilidad Ping ICMP</span>
+                    <span className={`font-mono font-bold ${systemChecks?.pingBinaryAvailable ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {systemChecks ? (systemChecks.pingBinaryAvailable ? 'Disponible' : 'Ausente') : '...'}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-400 flex items-center gap-1"><ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Firma de Distribución</span>
-                    <span className="font-mono text-emerald-400 font-bold">SHA-255 OK</span>
+                    <span className="text-slate-400 flex items-center gap-1"><ShieldCheck className={`h-3.5 w-3.5 ${systemChecks?.socketStatsBinaryAvailable ? 'text-emerald-400' : 'text-amber-400'}`} /> Inspección Sockets</span>
+                    <span className={`font-mono font-bold ${systemChecks?.socketStatsBinaryAvailable ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {systemChecks ? (systemChecks.socketStatsBinaryAvailable ? 'Disponible' : 'Ausente') : '...'}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-400 flex items-center gap-1"><ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Repositorio Central</span>
-                    <span className="font-mono text-emerald-400 font-bold">En línea</span>
+                    <span className="text-slate-400 flex items-center gap-1"><ShieldCheck className={`h-3.5 w-3.5 ${systemChecks?.usersDbWritable ? 'text-emerald-400' : 'text-rose-400'}`} /> Persistencia Local</span>
+                    <span className={`font-mono font-bold ${systemChecks?.usersDbWritable ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {systemChecks ? (systemChecks.usersDbWritable ? 'Escribible' : 'Solo lectura') : '...'}
+                    </span>
                   </div>
                 </div>
               </div>
-              <div className="pt-2 border-t border-slate-850 text-[10px] text-slate-500 text-right">
-                Seguridad de Enlace SSL activa
+              <div className="pt-2 border-t border-slate-850 text-[10px] text-slate-500 text-right font-mono">
+                {gitInfo.branch ? `Rama: ${gitInfo.branch}` : `Puerto Express: ${systemChecks?.expressPort || 3000}`}
               </div>
             </div>
 
@@ -504,12 +521,14 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
                       <CheckCircle2 className="h-5 w-5" />
                     </div>
                     <div className="space-y-1">
-                      <h4 className="text-sm font-bold text-white font-sans uppercase">SISTEMA TOTALMENTE ACTUALIZADO</h4>
+                      <h4 className="text-sm font-bold text-white font-sans uppercase">
+                        {latestUpdateInfo?.updateSource === 'remote_manifest' ? 'SISTEMA ACTUALIZADO' : 'COMPILACIÓN LOCAL VERIFICADA'}
+                      </h4>
                       <p className="text-xs text-slate-400">
-                        No se encontraron actualizaciones disponibles en el canal <span className="text-white font-bold font-mono uppercase">{latestUpdateInfo?.channel}</span>.
+                        Canal consultado: <span className="text-white font-bold font-mono uppercase">{latestUpdateInfo?.channel}</span> • Versión activa: <strong className="font-mono text-slate-200">v{currentVersion}</strong>
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        La versión actual <strong className="font-mono text-slate-400">v{currentVersion}</strong> es la compilación más reciente y segura disponible en el servidor central de RedMonitor.
+                        {latestUpdateInfo?.notes || 'Sin servidor de manifiesto remoto configurado.'}
                       </p>
                     </div>
                   </div>
@@ -525,11 +544,9 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
                 <HelpCircle className="h-4 w-4" />
               </div>
               <div className="space-y-1">
-                <h4 className="text-xs font-bold text-white uppercase tracking-wider font-sans">¿Cómo funcionan las actualizaciones en caliente?</h4>
+                <h4 className="text-xs font-bold text-white uppercase tracking-wider font-sans">Control de Versión y Diagnóstico Real del Host</h4>
                 <p className="text-[11px] text-slate-400 leading-relaxed max-w-4xl">
-                  RedMonitor soporta el despliegue de parches de código en caliente (Hot-Patching). 
-                  Al desencadenar una actualización, el microservicio Express descarga, descomprime y sustituye las plantillas e hilos de escaneo 
-                  sin interrumpir de forma persistente la visualización. El manifiesto de versiones se actualiza de forma síncrona en el archivo package.json del sistema local.
+                  Este panel inspecciona la versión real de <code className="text-slate-300">package.json</code>, el estado de escritura del almacenamiento de sesión/usuarios y la disponibilidad de binarios de red en el sistema operativo anfitrión. Si se configura <code className="text-slate-300">REDMONITOR_UPDATE_MANIFEST_URL</code>, consulta el manifiesto HTTPS remoto.
                 </p>
               </div>
             </div>
@@ -716,23 +733,33 @@ export default function SystemUpdatesPanel({ onAddLog, onVersionUpdate }: System
 
           {/* SYSTEM INTEGRITY LOGS */}
           <div className="glass-panel p-5 rounded-lg border border-slate-800/80 space-y-4">
-            <h4 className="text-xs font-bold text-white uppercase tracking-wider border-b border-slate-850 pb-2">Estatus de Integridad de Dependencias</h4>
+            <h4 className="text-xs font-bold text-white uppercase tracking-wider border-b border-slate-850 pb-2">Comprobaciones Reales del Entorno</h4>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="bg-slate-950/40 p-3 rounded border border-slate-900 flex items-center justify-between text-xs">
                 <span className="text-slate-350">Acceso de Escritura (users.json)</span>
-                <span className="text-emerald-400 font-mono font-bold flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5 inline" /> ESCRIBIBLE</span>
+                <span className={`font-mono font-bold flex items-center gap-1 ${systemChecks?.usersDbWritable ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {systemChecks ? (systemChecks.usersDbWritable ? 'ESCRIBIBLE' : 'SIN PERMISO') : 'COMPROBANDO...'}
+                </span>
               </div>
               <div className="bg-slate-950/40 p-3 rounded border border-slate-900 flex items-center justify-between text-xs">
                 <span className="text-slate-350">Acceso de Escritura (updates-history.json)</span>
-                <span className="text-emerald-400 font-mono font-bold flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5 inline" /> ESCRIBIBLE</span>
+                <span className={`font-mono font-bold flex items-center gap-1 ${systemChecks?.updatesHistoryWritable ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {systemChecks ? (systemChecks.updatesHistoryWritable ? 'ESCRIBIBLE' : 'SIN PERMISO') : 'COMPROBANDO...'}
+                </span>
               </div>
               <div className="bg-slate-950/40 p-3 rounded border border-slate-900 flex items-center justify-between text-xs">
-                <span className="text-slate-350">Resolución de Socket Local</span>
-                <span className="text-emerald-400 font-mono font-bold flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5 inline" /> CONECTADO (3000)</span>
+                <span className="text-slate-350">Servidor Backend Express</span>
+                <span className={`font-mono font-bold flex items-center gap-1 ${systemChecks?.expressListening ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {systemChecks ? `ESCUCHANDO (${systemChecks.expressPort})` : 'COMPROBANDO...'}
+                </span>
               </div>
               <div className="bg-slate-950/40 p-3 rounded border border-slate-900 flex items-center justify-between text-xs">
-                <span className="text-slate-350">Compilador Vite y Enlace de Producción</span>
-                <span className="text-emerald-400 font-mono font-bold flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5 inline" /> LISTO (ACTIVO)</span>
+                <span className="text-slate-350">Binarios OS (ping / ss / nmap)</span>
+                <span className="font-mono font-bold text-cyan-400">
+                  {systemChecks
+                    ? `ping:${systemChecks.pingBinaryAvailable ? 'OK' : 'NO'} | net:${systemChecks.socketStatsBinaryAvailable ? 'OK' : 'NO'} | nmap:${systemChecks.nmapBinaryAvailable ? 'OK' : 'NO'}`
+                    : 'COMPROBANDO...'}
+                </span>
               </div>
             </div>
           </div>

@@ -11,7 +11,7 @@ import { asyncGetItem, asyncSetItem } from '../utils/storageUtils';
 import { loadJsPDF, drawReportHeader, drawReportFooter, REPORT_THEME } from '../utils/pdfLoader';
 import { appendFloorPlanPagesToPdf } from '../utils/floorPlanCanvasUtils';
 import { filterDevicesByChecklist } from '../utils/deviceCustomizationUtils';
-import { logAuditTrailEvent } from '../utils/apiAuthInterceptor';
+import { logAuditTrailEvent, apiFetch } from '../utils/apiAuthInterceptor';
 import { useDebounce } from '../hooks/useDebounce';
 import { useConfirmDialog } from './ConfirmDialogModal';
 import ArchitecturalFloorPlan from './ArchitecturalFloorPlan';
@@ -449,212 +449,183 @@ function NetworkAudit({
     };
   }, [selectedPastAuditToCompare, activeDevices, totals.score]);
 
-  // --- PORT SCANNING ENGINE (SIMULATION) ---
+  // --- PORT SCANNING ENGINE (REAL TCP SOCKET PROBE) ---
   const runPortScan = async (device: Device, profile: 'quick' | 'full') => {
     if (isScanningPorts) return;
-    
+
     setSelectedDeviceToScan(device);
     setIsScanningPorts(true);
-    setPortScanProgress(0);
+    setPortScanProgress(10);
     setPortScanResults([]);
-    
-    const ip = device.ip;
-    const hostname = device.host.toLowerCase();
-    const vendor = resolveVendorByMac(device.mac, device.host, device.ip).toLowerCase();
 
-    const portsToScanList = profile === 'quick' 
-      ? [21, 22, 80, 443, 3389] 
+    const resolvedVendor = resolveVendorByMac(device.mac, device.host, device.ip);
+    const portsToScanList = profile === 'quick'
+      ? [21, 22, 80, 443, 3389]
       : [21, 22, 23, 53, 80, 139, 443, 445, 1433, 3306, 3389, 8080];
 
-    const results: PortScanResult[] = [];
-    const logs: string[] = [
-      `[RedMonitor Security Scan v1.0]`,
-      `[INFO] Iniciando escaneo de puertos TCP contra el Host: ${device.ip} (${device.host})`,
-      `[INFO] Perfil seleccionado: ${profile === 'quick' ? 'Escaneo Rápido (Puertos Estándar)' : 'Auditoría Completa de Vulnerabilidades'}`,
-      `[INFO] Sonda ARP de fabricante activa: NIC identificada como "${resolveVendorByMac(device.mac, device.host, device.ip)}"`,
-      `--------------------------------------------------------------------------------`
+    const initialLogs: string[] = [
+      `[RedMonitor Real Security Scan]`,
+      `[INFO] Iniciando sondeo real de sockets TCP contra el Host: ${device.ip} (${device.host})`,
+      `[INFO] Perfil seleccionado: ${profile === 'quick' ? 'Escaneo Rápido (Puertos Estándar)' : 'Auditoría Completa de Puertos'}`,
+      `[INFO] Fabricante identificado por MAC: "${resolvedVendor}"`,
+      `--------------------------------------------------------------------------------`,
+      `[TCP] Ejecutando connect() real hacia ${portsToScanList.length} puertos...`
     ];
 
-    setPortScanConsole([...logs]);
+    setPortScanConsole(initialLogs);
+    setActiveScanningPort(portsToScanList[0]);
 
-    for (let i = 0; i < portsToScanList.length; i++) {
-      const port = portsToScanList[i];
-      setActiveScanningPort(port);
-      
-      const newLog = `[SOPLA] Analizando socket TCP para puerto ${port}...`;
-      setPortScanConsole(prev => [...prev, newLog]);
+    try {
+      const res = await apiFetch('/api/portscan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ip: device.ip,
+          mac: device.mac,
+          vendor: device.vendor || resolvedVendor,
+          host: device.host,
+          customPorts: portsToScanList
+        })
+      });
 
-      // Delay to simulate scanning action
-      const delayMs = profile === 'quick' ? 350 : 220;
-      await new Promise(r => setTimeout(r, delayMs));
-
-      // Heuristic rules to assign open ports to match real devices
-      let state: 'open' | 'closed' | 'filtered' = 'closed';
-      let service = 'Desconocido';
-      let description = 'Servicio cerrado o inaccesible.';
-      let risk: 'critical' | 'warning' | 'secure' | 'info' = 'secure';
-
-      switch (port) {
-        case 21:
-          service = 'FTP';
-          // Open on Synology NAS or Docker virtual nodes as warning
-          if (hostname.includes('nas') || vendor.includes('synology') || hostname.includes('docker') || hostname.includes('generico')) {
-            state = 'open';
-            description = 'Servicio FTP activo. El protocolo FTP transmite contraseñas en texto plano. Se recomienda migrar a SFTP.';
-            risk = 'warning';
-          }
-          break;
-        case 22:
-          service = 'SSH';
-          // Open on gateway, NAS, and Workstations
-          if (hostname.includes('router') || hostname.includes('nas') || hostname.includes('workstation') || hostname.includes('ps5') || hostname.includes('este pc')) {
-            state = 'open';
-            description = 'Terminal remota segura SSH activa. Verifique que no permita contraseñas débiles o por defecto. Use llaves de seguridad.';
-            risk = 'info';
-          }
-          break;
-        case 23:
-          service = 'Telnet';
-          // Open on router as a big critical vulnerability warning
-          if (hostname.includes('router') || hostname.includes('fibra')) {
-            state = 'open';
-            description = 'Servicio Telnet sin cifrar expuesto. PELIGRO DE INTERCEPTACIÓN DE DATOS. Desactive Telnet de inmediato en la ONT.';
-            risk = 'critical';
-          }
-          break;
-        case 53:
-          service = 'DNS';
-          if (hostname.includes('router') || hostname.includes('gateway')) {
-            state = 'open';
-            description = 'Servidor de resolución de nombres activo (DNS local).';
-            risk = 'info';
-          }
-          break;
-        case 80:
-          service = 'HTTP';
-          // Open on router, printer, NAS, TV
-          if (hostname.includes('router') || hostname.includes('impresora') || hostname.includes('nas') || hostname.includes('tv') || hostname.includes('gateway')) {
-            state = 'open';
-            description = 'Consola de administración web HTTP activa sin cifrar. Expone credenciales en tránsito LAN. Redirija a HTTPS.';
-            risk = 'warning';
-          }
-          break;
-        case 139:
-          service = 'NetBIOS';
-          if (hostname.includes('workstation') || hostname.includes('nas') || hostname.includes('este pc')) {
-            state = 'open';
-            description = 'NetBIOS-SSN activo para descubrimiento de redes locales.';
-            risk = 'info';
-          }
-          break;
-        case 443:
-          service = 'HTTPS';
-          // Open on router, NAS, workstation
-          if (hostname.includes('router') || hostname.includes('nas') || hostname.includes('workstation') || hostname.includes('este pc') || hostname.includes('gateway')) {
-            state = 'open';
-            description = 'Servicio web seguro cifrado SSL/TLS. Configuración estándar recomendada.';
-            risk = 'secure';
-          }
-          break;
-        case 445:
-          service = 'SMB';
-          // Windows file sharing on NAS/Workstations
-          if (hostname.includes('nas') || hostname.includes('workstation') || hostname.includes('este pc')) {
-            state = 'open';
-            description = 'Intercambio de archivos SMB activo. Alerta: Asegúrese de tener deshabilitado SMB v1 para prevenir ransomware de tipo gusano (WannaCry).';
-            risk = 'warning';
-          }
-          break;
-        case 1433:
-          service = 'MS-SQL';
-          if (hostname.includes('server') || hostname.includes('database')) {
-            state = 'open';
-            description = 'Motor de base de datos Microsoft SQL Server abierto. Asegure los accesos con firewall.';
-            risk = 'warning';
-          }
-          break;
-        case 3306:
-          service = 'MySQL';
-          if (hostname.includes('nas') || hostname.includes('docker') || hostname.includes('server')) {
-            state = 'open';
-            description = 'Base de datos MySQL activa. Se recomienda restringir el acceso remoto exclusivamente a localhost.';
-            risk = 'warning';
-          }
-          break;
-        case 3389:
-          service = 'RDP';
-          if (hostname.includes('workstation') || hostname.includes('este pc') || hostname.includes('computador')) {
-            state = 'open';
-            description = 'Escritorio remoto de Windows expuesto en la red LAN. Altamente susceptible a ataques de fuerza bruta si no está protegido con NLA.';
-            risk = 'warning';
-          }
-          break;
-        case 8080:
-          service = 'HTTP-Proxy';
-          if (hostname.includes('nas') || hostname.includes('docker')) {
-            state = 'open';
-            description = 'Puerto alternativo HTTP activo para aplicaciones web secundarias o proxies.';
-            risk = 'info';
-          }
-          break;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || `Error HTTP ${res.status} al escanear puertos.`);
       }
 
-      if (state === 'open') {
-        results.push({ port, service, state, description, risk });
-        setPortScanResults([...results]);
-        setPortScanConsole(prev => [
-          ...prev, 
-          `[✓] PUERTO ${port}/TCP (${service}) ABIERTO | Nivel: ${risk.toUpperCase()}`
-        ]);
-      } else {
-        setPortScanConsole(prev => [
-          ...prev, 
-          `[-] Puerto ${port}/TCP cerrado`
-        ]);
+      const rawPorts: any[] = Array.isArray(data.results)
+        ? data.results
+        : Array.isArray(data.ports)
+          ? data.ports
+          : [];
+
+      const mappedOpenResults: PortScanResult[] = [];
+      const resultLogs: string[] = [];
+
+      for (const item of rawPorts) {
+        const portNum = Number(item.port);
+        const isOpen = item.status === 'open';
+        const service = String(item.service || `TCP-${portNum}`);
+        const risk: 'critical' | 'warning' | 'secure' | 'info' =
+          item.risk === 'high'
+            ? 'critical'
+            : item.risk === 'medium'
+              ? 'warning'
+              : portNum === 443 || portNum === 8443
+                ? 'secure'
+                : 'info';
+
+        if (isOpen) {
+          const bannerNote = item.banner && item.banner !== 'Servicio TCP Activo' ? ` | Banner: ${item.banner}` : '';
+          const descBase = item.desc || `Servicio ${service} activo en puerto ${portNum}/TCP.`;
+          mappedOpenResults.push({
+            port: portNum,
+            service,
+            state: 'open',
+            description: `${descBase}${bannerNote}`,
+            risk
+          });
+          resultLogs.push(`[✓] PUERTO ${portNum}/TCP (${service}) ABIERTO | Nivel: ${risk.toUpperCase()}${bannerNote}`);
+        } else {
+          resultLogs.push(`[-] Puerto ${portNum}/TCP (${service}) cerrado o sin respuesta`);
+        }
       }
 
-      const pct = Math.round(((i + 1) / portsToScanList.length) * 100);
-      setPortScanProgress(pct);
+      setPortScanResults(mappedOpenResults);
+      setPortScanProgress(100);
+      setActiveScanningPort(null);
+      setPortScanConsole([
+        ...initialLogs,
+        ...resultLogs,
+        `--------------------------------------------------------------------------------`,
+        `[COMPLETADO] Escaneo TCP real terminado en ${data.scanTimeMs ?? '—'} ms para ${device.ip}.`,
+        `[RESULTADOS] ${mappedOpenResults.length} puerto(s) abierto(s) de ${rawPorts.length} sondeados.`
+      ]);
+
+      onAddLog(
+        `🛡️ Auditoría TCP real completada para ${device.ip}: ${mappedOpenResults.length} puerto(s) abierto(s).`,
+        mappedOpenResults.length > 0 ? 'info' : 'success'
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Error al ejecutar el escaneo TCP real.';
+      setPortScanProgress(100);
+      setActiveScanningPort(null);
+      setPortScanResults([]);
+      setPortScanConsole([
+        ...initialLogs,
+        `--------------------------------------------------------------------------------`,
+        `[ERROR] ${msg}`
+      ]);
+      onAddLog(`❌ Fallo en escaneo real de puertos para ${device.ip}: ${msg}`, 'error');
+    } finally {
+      setIsScanningPorts(false);
     }
-
-    setIsScanningPorts(false);
-    setActiveScanningPort(null);
-    setPortScanConsole(prev => [
-      ...prev,
-      `--------------------------------------------------------------------------------`,
-      `[ÉXITO] Escaneo de seguridad completado para ${device.ip}.`,
-      `[RESULTADOS] Se encontraron ${results.length} puertos TCP abiertos expuestos en la LAN.`
-    ]);
-    
-    onAddLog(`🛡️ Auditoría de puertos completada para ${device.ip}. Se encontraron ${results.length} servicios activos.`, 'info');
   };
 
   const activeDevicesRef = useRef<Device[]>(activeDevices);
   useEffect(() => {
     activeDevicesRef.current = activeDevices;
   }, [activeDevices]);
+  const continuousCursorRef = useRef(0);
 
-  // --- CONTINUOUS BACKGROUND AUDITING EFFECTS ---
+  // --- CONTINUOUS REAL BACKGROUND AUDITING ---
   useEffect(() => {
     if (!isContinuousAudit) return;
 
-    onAddLog("📡 Monitoreo Continuo LAN activado: Analizando fluctuaciones y amenazas en tiempo real.", "success");
-    
-    const interval = setInterval(() => {
+    let cancelled = false;
+    let tickCount = 0;
+    onAddLog("📡 Monitoreo Continuo LAN activado: Sondeando latencia ICMP y vecinos ARP reales.", "success");
+
+    const runRealProbeCycle = async () => {
+      if (cancelled) return;
+      tickCount += 1;
       setContinuousCount(prev => prev + 1);
+
       const snapshot = activeDevicesRef.current;
-      const rand = Math.random();
-      if (rand < 0.2 && snapshot.length > 0) {
-        const randomDevice = snapshot[Math.floor(Math.random() * snapshot.length)];
-        if (randomDevice) {
-          onAddLog(`⚡ [Alerta de Sonda] Pico de latencia detectado en ${randomDevice.ip} (${randomDevice.host}): ${Math.round(110 + Math.random() * 80)} ms.`, 'warning');
+      if (snapshot.length > 0) {
+        const idx = continuousCursorRef.current % snapshot.length;
+        continuousCursorRef.current += 1;
+        const targetDevice = snapshot[idx];
+
+        if (targetDevice?.ip) {
+          try {
+            const res = await apiFetch('/api/tools/ping', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ip: targetDevice.ip, count: 1, size: 32 })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!cancelled && res.ok) {
+              if (!data.reachable) {
+                onAddLog(`⚠️ [Sonda Continua] ${targetDevice.ip} (${targetDevice.host}) sin respuesta ICMP.`, 'warning');
+              } else if (typeof data.avgPing === 'number' && data.avgPing > 100) {
+                onAddLog(`⚡ [Alerta de Sonda] Latencia elevada real en ${targetDevice.ip} (${targetDevice.host}): ${data.avgPing} ms.`, 'warning');
+              }
+            }
+          } catch {
+            // Transient network error ignored in background cycle
+          }
         }
-      } else if (rand < 0.35) {
-        onAddLog(`🔍 [Análisis de Deriva] Verificando tablas de vecinos ARP... Firmas de tramas de red 100% estables. No hay hosts sospechosos.`, 'info');
       }
-    }, 15000);
+
+      if (!cancelled && tickCount % 3 === 0) {
+        try {
+          const arpRes = await apiFetch('/api/tools/sysinfo?cmd=arp');
+          const arpData = await arpRes.json().catch(() => ({}));
+          const entries = Array.isArray(arpData?.data?.entries) ? arpData.data.entries : null;
+          if (!cancelled && arpRes.ok && entries) {
+            onAddLog(`🔍 [Verificación ARP Real] Tabla de vecinos actualizada: ${entries.length} entradas activas en el sistema.`, 'info');
+          }
+        } catch {
+          // Ignore transient error
+        }
+      }
+    };
+
+    const interval = setInterval(runRealProbeCycle, 15000);
 
     return () => {
+      cancelled = true;
       clearInterval(interval);
       onAddLog("📡 Monitoreo Continuo LAN suspendido.", "info");
     };

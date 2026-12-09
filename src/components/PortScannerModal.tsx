@@ -38,12 +38,21 @@ export default function PortScannerModal({
   const [hasWebInterface, setHasWebInterface] = useState<boolean>(false);
   const [recommendedWebUrl, setRecommendedWebUrl] = useState<string>(`http://${targetIp}`);
   const [scannedAt, setScannedAt] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'all' | 'open' | 'risks'>('all');
+
+  const formatSecurityLabel = (rawLevel?: string) => {
+    if (rawLevel === 'high_risk') return 'Riesgo Alto';
+    if (rawLevel === 'medium_risk') return 'Riesgo Medio';
+    if (rawLevel === 'safe') return 'Seguro';
+    return rawLevel || 'Seguro';
+  };
 
   const runPortScan = async (ipToScan: string) => {
     setIsScanning(true);
     setScanProgress(10);
     setResults([]);
+    setScanError(null);
 
     const progressInterval = setInterval(() => {
       setScanProgress((prev) => (prev < 90 ? prev + 15 : prev));
@@ -64,33 +73,23 @@ export default function PortScannerModal({
       clearInterval(progressInterval);
       setScanProgress(100);
 
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
-        setResults(data.results || []);
-        setSecurityLevel(data.securityLevel || 'Óptimo');
+        setResults(data.results || data.ports || []);
+        setSecurityLevel(formatSecurityLabel(data.securityLevel));
         setHasWebInterface(!!data.hasWebInterface);
         setRecommendedWebUrl(data.recommendedWebUrl || `http://${ipToScan}`);
         setScannedAt(new Date().toLocaleTimeString());
       } else {
-        throw new Error("No se pudo completar el escaneo de puertos.");
+        throw new Error(data.error || "No se pudo completar el escaneo de puertos TCP.");
       }
-    } catch (err) {
+    } catch (err: any) {
       clearInterval(progressInterval);
       setScanProgress(100);
-      // Fallback result presentation
-      const fallbackResults: PortScanResult[] = [
-        { port: 80, service: "HTTP Web Admin", status: "open", risk: "medium", desc: "Panel Web de Configuración", banner: "Embedded Web Console", webConfigurable: true },
-        { port: 443, service: "HTTPS Web Admin", status: "open", risk: "low", desc: "Panel Web Cifrado SSL/TLS", banner: "HTTPS Gateway Admin", webConfigurable: true },
-        { port: 22, service: "SSH Remote Shell", status: "open", risk: "low", desc: "Consola de Administración Segura", banner: "OpenSSH 8.9p1" },
-        { port: 23, service: "Telnet", status: "closed", risk: "high", desc: "Terminal sin Cifrar" },
-        { port: 53, service: "DNS Resolver", status: "open", risk: "low", desc: "Servidor de Nombres" },
-        { port: 554, service: "RTSP Video Stream", status: "closed", risk: "medium", desc: "Stream CCTV" },
-        { port: 3389, service: "RDP Remote Desktop", status: "closed", risk: "medium", desc: "Escritorio Remoto" }
-      ];
-      setResults(fallbackResults);
-      setSecurityLevel("Óptimo");
-      setHasWebInterface(true);
-      setRecommendedWebUrl(`http://${ipToScan}`);
+      setResults([]);
+      setSecurityLevel('Error de Escaneo');
+      setHasWebInterface(false);
+      setScanError(err?.message || "No se pudo establecer comunicación con el motor de escaneo TCP.");
       setScannedAt(new Date().toLocaleTimeString());
     } finally {
       setTimeout(() => setIsScanning(false), 300);
@@ -110,7 +109,6 @@ export default function PortScannerModal({
   };
 
   const openPorts = results.filter((r) => r.status === 'open');
-  const highRiskPorts = results.filter((r) => r.status === 'open' && r.risk === 'high');
 
   const filteredResults = results.filter((r) => {
     if (activeTab === 'open') return r.status === 'open';
@@ -183,6 +181,14 @@ export default function PortScannerModal({
           )}
         </div>
 
+        {/* Scan Error Banner */}
+        {scanError && (
+          <div className="mx-4 mt-3 p-3 rounded bg-rose-950/40 border border-rose-500/40 text-xs text-rose-300 flex items-center gap-2">
+            <XCircle className="h-4 w-4 text-rose-400 shrink-0" />
+            <span>{scanError}</span>
+          </div>
+        )}
+
         {/* Progress Bar */}
         {isScanning && (
           <div className="w-full bg-slate-950 h-1.5 relative overflow-hidden">
@@ -207,7 +213,7 @@ export default function PortScannerModal({
 
           <div className="bg-slate-950 border border-slate-800 p-2.5 rounded">
             <span className="text-[10px] uppercase text-slate-500 font-bold block">Riesgo de Seguridad</span>
-            <span className={`text-base font-bold ${securityLevel.includes('Alto') ? 'text-rose-400' : securityLevel.includes('Advertencia') ? 'text-amber-400' : 'text-emerald-400'}`}>
+            <span className={`text-base font-bold ${securityLevel.includes('Alto') || securityLevel.includes('Error') ? 'text-rose-400' : securityLevel.includes('Medio') || securityLevel.includes('Advertencia') ? 'text-amber-400' : 'text-emerald-400'}`}>
               {securityLevel}
             </span>
           </div>

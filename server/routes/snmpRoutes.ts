@@ -1,10 +1,20 @@
 import { Router } from "express";
 import { authenticate } from "../authMiddleware";
 import { queryRealSnmpDevice, generateSynthesizedTelemetry } from "../snmpService";
-import { discoverLiveSwitchTopology, generateSynthesizedSwitchTopology } from "../topologyService";
+import { discoverLiveSwitchTopology } from "../topologyService";
+import { isValidHostnameOrIp } from "../utils/networkValidators";
 
 const router = Router();
 router.use(["/api/snmp", "/api/topology"], authenticate);
+
+const isValidPort = (portVal: unknown): boolean => {
+  const n = Number(portVal);
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
+};
+
+const isValidOid = (oid: unknown): boolean => {
+  return typeof oid === "string" && /^\.?(\d+\.)+\d+$/.test(oid.trim());
+};
 
 // ==========================================
 // SNMP HARDWARE TELEMETRY API ENDPOINTS (v1, v2c & v3 Cifrado)
@@ -20,22 +30,26 @@ router.post("/api/snmp/telemetry", async (req, res) => {
       vendorHint = "",
       forceSimulate = false,
       v3Config
-    } = req.body;
+    } = req.body || {};
 
-    if (!ip) {
-      return res.status(400).json({ error: "Dirección IP requerida para consulta SNMP." });
+    if (!ip || typeof ip !== "string" || !isValidHostnameOrIp(ip)) {
+      return res.status(400).json({ error: "Dirección IP o hostname válido requerido para consulta SNMP." });
+    }
+    const targetPort = port !== undefined ? Number(port) : 161;
+    if (!isValidPort(targetPort)) {
+      return res.status(400).json({ error: "Puerto UDP inválido (debe estar entre 1 y 65535)." });
     }
 
-    if (forceSimulate) {
+    if (forceSimulate === true) {
       const simulated = generateSynthesizedTelemetry(ip, hostHint, vendorHint, String(version || "2c"), v3Config);
       return res.json(simulated);
     }
 
     const telemetry = await queryRealSnmpDevice(
-      ip,
+      ip.trim(),
       String(community || "public"),
       String(version || "2c"),
-      Number(port) || 161,
+      targetPort,
       2000,
       hostHint,
       vendorHint,
@@ -63,22 +77,26 @@ router.post("/api/topology/discover", async (req, res) => {
       hostHint = "",
       vendorHint = "",
       existingDevices = []
-    } = req.body;
+    } = req.body || {};
 
-    if (!switchIp) {
-      return res.status(400).json({ error: "Dirección IP del switch requerida." });
+    if (!switchIp || typeof switchIp !== "string" || !isValidHostnameOrIp(switchIp)) {
+      return res.status(400).json({ error: "Dirección IP o hostname válido del switch requerido." });
+    }
+    const targetPort = port !== undefined ? Number(port) : 161;
+    if (!isValidPort(targetPort)) {
+      return res.status(400).json({ error: "Puerto UDP inválido." });
     }
 
     const topology = await discoverLiveSwitchTopology(
-      switchIp,
+      switchIp.trim(),
       String(community || "public"),
       String(version || "2c"),
       v3Config,
-      Number(port) || 161,
+      targetPort,
       2200,
       hostHint,
       vendorHint,
-      existingDevices
+      Array.isArray(existingDevices) ? existingDevices : []
     );
 
     res.json(topology);
@@ -90,27 +108,29 @@ router.post("/api/topology/discover", async (req, res) => {
 
 router.post("/api/topology/full-map", async (req, res) => {
   try {
-    const { switches = [], existingDevices = [] } = req.body;
+    const { switches = [], existingDevices = [] } = req.body || {};
+    if (!Array.isArray(switches)) {
+      return res.status(400).json({ error: "El campo 'switches' debe ser un arreglo." });
+    }
 
     const results = [];
-    for (const sw of switches) {
+    for (const sw of switches.slice(0, 32)) {
+      if (!sw || typeof sw.ip !== "string" || !isValidHostnameOrIp(sw.ip)) continue;
+      const targetPort = sw.port !== undefined ? Number(sw.port) : 161;
+      if (!isValidPort(targetPort)) continue;
+
       const top = await discoverLiveSwitchTopology(
-        sw.ip,
+        sw.ip.trim(),
         sw.community || "public",
         sw.version || "2c",
         sw.v3Config,
-        sw.port || 161,
+        targetPort,
         1500,
         sw.host,
         sw.vendor,
-        existingDevices
+        Array.isArray(existingDevices) ? existingDevices : []
       );
       results.push(top);
-    }
-
-    if (results.length === 0) {
-      const defaultSw = generateSynthesizedSwitchTopology("192.168.1.2", "SW-CORE-PRINCIPAL", "Cisco Catalyst 2960X", existingDevices);
-      results.push(defaultSw);
     }
 
     res.json({ success: true, switches: results });
@@ -122,35 +142,41 @@ router.post("/api/topology/full-map", async (req, res) => {
 
 router.post("/api/snmp/query-oid", async (req, res) => {
   try {
-    const { ip, community = "public", version = "2c", port = 161, oids = [] } = req.body;
-    if (!ip || !Array.isArray(oids) || oids.length === 0) {
-      return res.status(400).json({ error: "Parámetros inválidos. Se requiere IP y una lista de OIDs." });
+    const { ip, community = "public", version = "2c", port = 161, oids = [] } = req.body || {};
+    if (!ip || typeof ip !== "string" || !isValidHostnameOrIp(ip)) {
+      return res.status(400).json({ error: "Dirección IP o hostname válido requerido." });
+    }
+    const targetPort = port !== undefined ? Number(port) : 161;
+    if (!isValidPort(targetPort)) {
+      return res.status(400).json({ error: "Puerto UDP inválido." });
+    }
+    if (!Array.isArray(oids) || oids.length === 0 || !oids.every(isValidOid)) {
+      return res.status(400).json({ error: "Parámetros inválidos. Se requiere una lista válida de OIDs numéricos." });
     }
 
+    const cleanOids = oids.slice(0, 32).map((o: string) => o.trim().replace(/^\./, ""));
     const snmpLib = await import("net-snmp");
     const v = version === "1" ? snmpLib.default.Version1 : snmpLib.default.Version2c;
 
-    const session = snmpLib.default.createSession(ip, community || "public", {
-      port: Number(port) || 161,
+    const session = snmpLib.default.createSession(ip.trim(), String(community || "public"), {
+      port: targetPort,
       version: v,
       timeout: 1800,
       retries: 1
     });
 
-    session.get(oids, (err: any, varbinds: any[]) => {
-      session.close();
+    session.get(cleanOids, (err: any, varbinds: any[]) => {
+      try {
+        session.close();
+      } catch {}
+
       if (err) {
-        const results = oids.map((oid: string) => {
-          let desc = "OID desconocido";
-          let val = "No responde en UDP:161";
-          if (oid.startsWith("1.3.6.1.2.1.1.1")) { desc = "sysDescr (Descripción del SO / Hardware)"; val = "Cisco IOS / Linux Network Node"; }
-          else if (oid.startsWith("1.3.6.1.2.1.1.3")) { desc = "sysUpTime (Tiempo de encendido)"; val = "5849200 (16h 14m 52s)"; }
-          else if (oid.startsWith("1.3.6.1.2.1.1.5")) { desc = "sysName (Hostname)"; val = `HOST-${ip.replace(/\./g, '-')}`; }
-          else if (oid.startsWith("1.3.6.1.2.1.25.2.2")) { desc = "hrMemorySize (Memoria RAM Total en KB)"; val = "2097152 KB"; }
-          else if (oid.startsWith("1.3.6.1.2.1.25.3.3.1.2")) { desc = "hrProcessorLoad (Carga de CPU %)"; val = "24 %"; }
-          return { oid, type: "Emulated/Fallback", value: val, description: desc, isLive: false };
+        return res.json({
+          success: false,
+          isLive: false,
+          results: [],
+          message: err.message || `Timeout o sin respuesta del agente SNMP en ${ip}:${targetPort}.`
         });
-        return res.json({ success: true, isLive: false, results, message: err.message || "Timeout en agente SNMP." });
       }
 
       const results = (varbinds || []).map((vb: any) => {
