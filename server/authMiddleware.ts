@@ -1,5 +1,7 @@
 import crypto from "crypto";
+import fs from "fs";
 import type { Request, Response, NextFunction } from "express";
+import { resolveWritableDataFile } from "./utils/storagePath";
 
 export type UserRole = "admin" | "auditor";
 
@@ -21,7 +23,48 @@ export const PBKDF2_ITERATIONS = 100_000;
 export const LEGACY_PBKDF2_ITERATIONS = 1000;
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
+const SESSIONS_FILE = resolveWritableDataFile("sessions.json");
 const activeSessions = new Map<string, SessionUser>();
+
+function loadPersistedSessions(): void {
+  if (!fs.existsSync(SESSIONS_FILE)) return;
+  try {
+    const raw = fs.readFileSync(SESSIONS_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return;
+    const now = Date.now();
+    for (const [token, session] of Object.entries<any>(parsed)) {
+      if (
+        token &&
+        session &&
+        typeof session.userId === "string" &&
+        typeof session.expiresAt === "number" &&
+        session.expiresAt > now
+      ) {
+        activeSessions.set(token, session as SessionUser);
+      }
+    }
+  } catch {
+    // Ignore corrupted session file and start clean
+  }
+}
+
+function persistSessions(): void {
+  try {
+    const obj: Record<string, SessionUser> = {};
+    const now = Date.now();
+    for (const [token, session] of activeSessions.entries()) {
+      if (session.expiresAt > now) {
+        obj[token] = session;
+      }
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(obj, null, 2), "utf8");
+  } catch (err) {
+    console.warn("No se pudo persistir sessions.json:", err);
+  }
+}
+
+loadPersistedSessions();
 
 export function generateSalt(): string {
   return crypto.randomBytes(16).toString("hex");
@@ -77,10 +120,15 @@ export function verifyPassword(
 
 export function pruneExpiredSessions(): void {
   const now = Date.now();
+  let removed = false;
   for (const [token, session] of activeSessions.entries()) {
     if (session.expiresAt <= now) {
       activeSessions.delete(token);
+      removed = true;
     }
+  }
+  if (removed) {
+    persistSessions();
   }
 }
 
@@ -101,6 +149,7 @@ export function createSession(user: {
     createdAt: now,
     expiresAt: now + SESSION_TTL_MS
   });
+  persistSessions();
   return token;
 }
 
@@ -110,15 +159,34 @@ export function getSession(token: string): SessionUser | null {
   if (!session) return null;
   if (session.expiresAt <= Date.now()) {
     activeSessions.delete(token);
+    persistSessions();
     return null;
   }
   return session;
 }
 
 export function deleteSession(token: string): void {
-  if (token) {
-    activeSessions.delete(token);
+  if (token && activeSessions.delete(token)) {
+    persistSessions();
   }
+}
+
+export function invalidateUserSessions(userId: string): void {
+  let removed = false;
+  for (const [token, session] of activeSessions.entries()) {
+    if (session.userId === userId) {
+      activeSessions.delete(token);
+      removed = true;
+    }
+  }
+  if (removed) {
+    persistSessions();
+  }
+}
+
+export function reloadSessionsFromDisk(): void {
+  activeSessions.clear();
+  loadPersistedSessions();
 }
 
 export function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction) {

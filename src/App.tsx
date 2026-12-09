@@ -30,6 +30,9 @@ import { asyncGetItem, asyncSetItem, asyncRemoveItem } from './utils/storageUtil
 import { applyDeviceCustomizations } from './utils/deviceCustomizationUtils';
 import { useConfirmDialog } from './components/ConfirmDialogModal';
 import { apiFetch } from './utils/apiAuthInterceptor';
+import { useAuthSession } from './hooks/useAuthSession';
+import { useServerPreferences, SyncedWorkspacePreferences } from './hooks/useServerPreferences';
+import QuickSearchPalette from './components/QuickSearchPalette';
 import {
   ActiveViewId,
   NAV_MODULES,
@@ -132,85 +135,16 @@ const detectWebRTCLocalIP = (): Promise<string | null> => {
 };
 
 export default function App() {
-  // Authentication & session variables
-  const [authToken, setAuthToken] = useState<string | null>(() => {
-    return localStorage.getItem('netmonitor_auth_token') || null;
-  });
-  const [currentUser, setCurrentUser] = useState<{ username: string; fullName: string; role: 'admin' | 'auditor' } | null>(() => {
-    const stored = localStorage.getItem('netmonitor_auth_user');
-    if (stored) {
-      try {
-        return JSON.parse(stored);
-      } catch (e) {
-        return null;
-      }
-    }
-    return null;
-  });
-  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
+  const alertCallbackRef = useRef<(msg: string, type?: 'success' | 'warning' | 'error' | 'info') => void>(() => {});
+  const syncPrefRef = useRef<(patch: SyncedWorkspacePreferences) => void>(() => {});
 
-  useEffect(() => {
-    const verifySession = async () => {
-      if (!authToken) {
-        setIsAuthChecking(false);
-        return;
-      }
-      try {
-        const res = await fetch('/api/auth/status', {
-          headers: { 'Authorization': `Bearer ${authToken}` }
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setCurrentUser(data.user);
-        } else {
-          // Session expired or invalid
-          setAuthToken(null);
-          setCurrentUser(null);
-          localStorage.removeItem('netmonitor_auth_token');
-          localStorage.removeItem('netmonitor_auth_user');
-        }
-      } catch (err) {
-        console.error("Error al verificar la sesión con el backend:", err);
-      } finally {
-        setIsAuthChecking(false);
-      }
-    };
-    verifySession();
-
-    const handleExpired = () => {
-      setAuthToken(null);
-      setCurrentUser(null);
-      localStorage.removeItem('netmonitor_auth_token');
-      localStorage.removeItem('netmonitor_auth_user');
-    };
-    window.addEventListener('redmonitor-auth-expired', handleExpired);
-    return () => window.removeEventListener('redmonitor-auth-expired', handleExpired);
-  }, [authToken]);
-
-  const handleAuthenticated = (token: string, user: { username: string; fullName: string; role: 'admin' | 'auditor' }) => {
-    setAuthToken(token);
-    setCurrentUser(user);
-    localStorage.setItem('netmonitor_auth_token', token);
-    localStorage.setItem('netmonitor_auth_user', JSON.stringify(user));
-  };
-
-  const handleLogout = async () => {
-    if (authToken) {
-      try {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${authToken}` }
-        });
-      } catch (e) {
-        console.warn("No se pudo invalidar la sesión del backend:", e);
-      }
-    }
-    setAuthToken(null);
-    setCurrentUser(null);
-    localStorage.removeItem('netmonitor_auth_token');
-    localStorage.removeItem('netmonitor_auth_user');
-    addAlert("🔓 Sesión de usuario finalizada correctamente.", "info");
-  };
+  const {
+    authToken,
+    currentUser,
+    isAuthChecking,
+    handleAuthenticated,
+    handleLogout
+  } = useAuthSession((msg) => alertCallbackRef.current(msg, 'info'));
 
   // User physical / manual laptop IP override setup
   const [deviceManualIp, setDeviceManualIp] = useState<string>(() => {
@@ -448,19 +382,23 @@ export default function App() {
       });
     }
 
-    if (authToken) {
-      apiFetch('/api/system/version')
-        .then(res => (res.ok ? res.json() : null))
-        .then(data => {
-          if (data && data.version) {
-            setSystemVersion(data.version);
-          }
-        })
-        .catch(err => console.warn("Could not fetch system version:", err));
-    }
+  }, []);
 
-    fetch('/api/interfaces')
-      .then(res => res.json())
+  // Load authenticated host network metadata & system version after sign-in
+  useEffect(() => {
+    if (!authToken) return;
+
+    apiFetch('/api/system/version')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data && data.version) {
+          setSystemVersion(data.version);
+        }
+      })
+      .catch(err => console.warn("Could not fetch system version:", err));
+
+    apiFetch('/api/interfaces')
+      .then(res => (res.ok ? res.json() : []))
       .then(data => {
         if (Array.isArray(data) && data.length > 0) {
           setServerInterfaces(data);
@@ -494,7 +432,7 @@ export default function App() {
       .catch(err => {
         console.warn("Could not load dynamic interfaces, falling back to simulator defaults:", err);
       });
-  }, []);
+  }, [authToken]);
 
   const [scanAllSegments, setScanAllSegments] = useState<boolean>(true);
   const [viewedSegmentFilter, setViewedSegmentFilter] = useState<string>('all');
@@ -527,6 +465,7 @@ export default function App() {
   const handleSetTheme = (newTheme: 'dark' | 'light') => {
     setTheme(newTheme);
     localStorage.setItem('netmonitor_theme', newTheme);
+    syncPrefRef.current({ theme: newTheme });
   };
 
   // Modo Simple vs Modo Avanzado UI State
@@ -537,6 +476,7 @@ export default function App() {
   const handleSetInterfaceMode = (mode: 'simple' | 'advanced') => {
     setInterfaceMode(mode);
     localStorage.setItem('netmonitor_interface_mode', mode);
+    syncPrefRef.current({ interfaceMode: mode });
     addAlert(
       mode === 'simple'
         ? '✨ Modo Simple activado: Interfaz clara, resumida y fácil de entender.'
@@ -548,6 +488,7 @@ export default function App() {
   const [sidebarSearch, setSidebarSearch] = useState<string>('');
   const [isLanTreeOpen, setIsLanTreeOpen] = useState<boolean>(true);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
+  const [isQuickSearchOpen, setIsQuickSearchOpen] = useState<boolean>(false);
 
   // Customizable features states
   const [enabledFeatures, setEnabledFeatures] = useState<Record<string, boolean>>(() => {
@@ -580,7 +521,20 @@ export default function App() {
   const handleUpdateFeatures = (newFeatures: Record<string, boolean>) => {
     setEnabledFeatures(newFeatures);
     localStorage.setItem('netmonitor_configured_features', JSON.stringify(newFeatures));
+    syncPrefRef.current({ enabledFeatures: newFeatures });
   };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (!authToken || !currentUser || showOnboarding) return;
+        e.preventDefault();
+        setIsQuickSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authToken, currentUser, showOnboarding]);
 
   // Gemini & Diagnóstico Inteligente API states
   const [aiReport, setAiReport] = useState<string | null>(null);
@@ -737,6 +691,7 @@ export default function App() {
       ...prev
     ].slice(0, 50)); // hold last 50 logs
   };
+  alertCallbackRef.current = addAlert;
 
   // Scan states
   const [isScanning, setIsScanning] = useState<boolean>(false);
@@ -809,6 +764,55 @@ export default function App() {
     };
   }, []);
 
+  const { syncPreferencePatch } = useServerPreferences({
+    authToken,
+    onHydratePreferences: (prefs) => {
+      if (prefs.enabledFeatures && Object.keys(prefs.enabledFeatures).length > 0) {
+        setEnabledFeatures(prefs.enabledFeatures);
+        localStorage.setItem('netmonitor_configured_features', JSON.stringify(prefs.enabledFeatures));
+        setShowOnboarding(false);
+      }
+      if (prefs.interfaceMode === 'simple' || prefs.interfaceMode === 'advanced') {
+        setInterfaceMode(prefs.interfaceMode);
+        localStorage.setItem('netmonitor_interface_mode', prefs.interfaceMode);
+      }
+      if (prefs.theme === 'dark' || prefs.theme === 'light') {
+        setTheme(prefs.theme);
+        localStorage.setItem('netmonitor_theme', prefs.theme);
+      }
+      if (prefs.locationName && prefs.locationName.trim()) {
+        setLocationName(prefs.locationName);
+        localStorage.setItem('netmonitor_current_location', prefs.locationName);
+      }
+      if (prefs.scanSpeed) {
+        setScanSpeed(prefs.scanSpeed);
+        localStorage.setItem('netmonitor_scan_speed', prefs.scanSpeed);
+      }
+      if (prefs.customNames && Object.keys(prefs.customNames).length > 0) {
+        setCustomNames((prev) => {
+          const merged = { ...prefs.customNames, ...prev };
+          asyncSetItem('netmonitor_custom_names', merged);
+          return merged;
+        });
+      }
+      if (prefs.customVendors && Object.keys(prefs.customVendors).length > 0) {
+        setCustomVendors((prev) => {
+          const merged = { ...prefs.customVendors, ...prev };
+          asyncSetItem('netmonitor_custom_vendors', merged);
+          return merged;
+        });
+      }
+      if (prefs.customLocations && Object.keys(prefs.customLocations).length > 0) {
+        setCustomLocations((prev) => {
+          const merged = { ...prefs.customLocations, ...prev };
+          asyncSetItem('netmonitor_custom_locations', merged);
+          return merged;
+        });
+      }
+    }
+  });
+  syncPrefRef.current = syncPreferencePatch;
+
   // External API Mac Resolution States
   const [isResolvingVendors, setIsResolvingVendors] = useState<boolean>(false);
   const [apiResolutionsCount, setApiResolutionsCount] = useState<number>(0);
@@ -833,7 +837,7 @@ export default function App() {
 
     try {
       // First try server-side authoritative check to see if our node has active egress dns lookup
-      const serverRes = await fetch("/api/check-internet");
+      const serverRes = await apiFetch("/api/check-internet");
       if (serverRes.ok) {
         const serverData = await serverRes.json();
         if (serverData && serverData.online) {
@@ -901,13 +905,14 @@ export default function App() {
     }
   };
 
-  // Run initial internet connectivity check on mount
+  // Run initial internet connectivity check after sign-in
   useEffect(() => {
+    if (!authToken) return;
     const timer = setTimeout(() => {
       checkRealInternetConnection(true);
     }, 2000);
     return () => clearTimeout(timer);
-  }, [isCablePhysicallyConnected]);
+  }, [isCablePhysicallyConnected, authToken]);
 
   // Synchronize theme onto document.documentElement
   useEffect(() => {
@@ -1029,6 +1034,7 @@ export default function App() {
           
           asyncSetItem('netmonitor_custom_names', newNames);
           asyncSetItem('netmonitor_custom_vendors', newVendors);
+          syncPrefRef.current({ customNames: newNames, customVendors: newVendors });
           
           addAlert("📤 Inventario personalizado de marcas y apodos importado correctamente.", "success");
         } else {
@@ -1055,6 +1061,7 @@ export default function App() {
       setCustomVendors({});
       setCustomLocations({});
       setCustomCredentials({});
+      syncPrefRef.current({ customNames: {}, customVendors: {}, customLocations: {} });
       await Promise.all([
         asyncRemoveItem('netmonitor_custom_names'),
         asyncRemoveItem('netmonitor_custom_vendors'),
@@ -1276,6 +1283,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           next[mac] = finalName;
         }
         asyncSetItem('netmonitor_custom_names', next);
+        syncPrefRef.current({ customNames: next });
         return next;
       });
       addAlert(`Apodo de dispositivo con IP ${ip} cambiado a "${finalName}".`, 'info');
@@ -1300,6 +1308,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           next[mac] = finalVendor || '—';
         }
         asyncSetItem('netmonitor_custom_vendors', next);
+        syncPrefRef.current({ customVendors: next });
         return next;
       });
       addAlert(`Fabricante de dispositivo con IP ${ip} cambiado a "${finalVendor || 'Autodetectado'}".`, 'info');
@@ -1318,6 +1327,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           next[mac] = finalLocation || '—';
         }
         asyncSetItem('netmonitor_custom_locations', next);
+        syncPrefRef.current({ customLocations: next });
         return next;
       });
       addAlert(`Ubicación física del dispositivo ${ip} asignada a: "${finalLocation || locationName || 'Sede Local'}".`, 'info');
@@ -1726,15 +1736,16 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     }));
   };
 
-  // Autosync locally cached probe devices to express server on mount
+  // Autosync locally cached probe devices to express server after login
   useEffect(() => {
+    if (!authToken) return;
     if (manualDevicesList && manualDevicesList.length > 0) {
-      fetch('/api/upload-probe-devices', {
+      apiFetch('/api/upload-probe-devices', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ devices: manualDevicesList })
       })
-      .then(res => res.json())
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
         if (data.success) {
           // Immediately populate state
@@ -1792,7 +1803,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
       })
       .catch(err => console.warn("Error autosyncing local probe devices:", err));
     }
-  }, [selectedInterface, subnetSegment, activeInterfacesList]);
+  }, [authToken, selectedInterface, subnetSegment, activeInterfacesList]);
 
   const parseArpOutput = (text: string) => {
     const list: any[] = [];
@@ -1868,7 +1879,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
   };
 
   const handleUploadProbeDevices = (devicesToUpload: any[]) => {
-    fetch('/api/upload-probe-devices', {
+    apiFetch('/api/upload-probe-devices', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ devices: devicesToUpload })
@@ -1966,7 +1977,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
   };
 
   const clearProbeDevices = () => {
-    fetch('/api/clear-probe-devices', { method: 'POST' })
+    apiFetch('/api/clear-probe-devices', { method: 'POST' })
     .then(res => res.json())
     .then(data => {
       if (data.success) {
@@ -2194,7 +2205,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     };
 
     // 1. Pass active subnet to backend to sweep ARP table
-    fetch(`/api/scan-real-arp?subnet=${encodeURIComponent(subnetSegment)}&isCloud=${isHostedInCloud}&speed=${scanSpeed}&demo=${isDemoMode}`)
+    apiFetch(`/api/scan-real-arp?subnet=${encodeURIComponent(subnetSegment)}&isCloud=${isHostedInCloud}&speed=${scanSpeed}&demo=${isDemoMode}`)
       .then(res => res.json())
       .then(data => {
         if (data && Array.isArray(data.devices)) {
@@ -2571,7 +2582,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
     }
 
     try {
-      const res = await fetch('/api/interfaces');
+      const res = await apiFetch('/api/interfaces');
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
         setServerInterfaces(data);
@@ -2869,6 +2880,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
             <button
               onClick={() => {
                 localStorage.setItem('netmonitor_configured_features', JSON.stringify(enabledFeatures));
+                syncPrefRef.current({ enabledFeatures });
                 setShowOnboarding(false);
                 addAlert('🚀 ¡Consola configurada correctamente! Bienvenido a RedMonitor.', 'success');
               }}
@@ -3177,6 +3189,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                     const speed = e.target.value as 'ultra' | 'fast' | 'normal';
                     setScanSpeed(speed);
                     localStorage.setItem('netmonitor_scan_speed', speed);
+                    syncPrefRef.current({ scanSpeed: speed });
                     addAlert(`Velocidad de escaneo cambiada a: ${speed === 'ultra' ? '🚀 Ultra Rápido (0.5s)' : speed === 'fast' ? '⚡ Rápido (1.2s)' : '⏳ Normal (2.5s)'}`, 'info');
                   }}
                   className="bg-slate-950 text-slate-300 border border-slate-800/50 rounded-xs px-2 py-1 text-[11px] focus:outline-hidden focus:border-cyan-500 font-sans font-bold cursor-pointer"
@@ -3693,6 +3706,18 @@ Generado por: RedMonitor Network Diagnostic Tool`;
               </div>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setIsQuickSearchOpen(true)}
+            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-cyan-300 text-[10px] font-medium cursor-pointer transition-colors"
+            title="Buscar módulo, herramienta o equipo (Ctrl+K)"
+            id="quick-search-trigger-btn"
+          >
+            <Search className="h-2.5 w-2.5 text-cyan-400" />
+            <span>Buscar</span>
+            <kbd className="hidden md:inline text-[9px] text-slate-500 font-mono bg-slate-950 px-1 rounded border border-slate-800">Ctrl+K</kbd>
+          </button>
 
           <div className="hidden sm:flex items-center gap-1.5 text-[10px]">
             <span className="text-slate-500">Vista:</span>
@@ -4300,7 +4325,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                 </div>
 
                 {tabsToRender.length > 0 && (
-                  <div className="flex items-center gap-1 p-1 bg-slate-900/70 border border-slate-800/80 rounded-lg overflow-x-auto">
+                  <div className="flex items-center gap-1 p-1 bg-slate-900/70 border border-slate-800/80 rounded-lg overflow-x-auto scrollbar-none max-w-full">
                     {tabsToRender.map((tab) => {
                       const isTabActive =
                         tab.view === 'auditorias_red'
@@ -4333,7 +4358,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                 )}
 
                 {isEventsGroup && (
-                  <div className="flex items-center gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <span className="text-xs text-slate-500">Origen de eventos:</span>
                     <div className="inline-flex items-center gap-1 p-0.5 bg-slate-950 border border-slate-800 rounded-md">
                       <button
@@ -6301,6 +6326,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                       const finalLocation = locationName.trim() || 'Sede Local';
                       setLocationName(finalLocation);
                       localStorage.setItem('netmonitor_current_location', finalLocation);
+                      syncPrefRef.current({ locationName: finalLocation });
                       setShowLocationModal(false);
                       addAlert(`📍 Ubicación de pruebas asignada a: "${finalLocation}"`, 'success');
                     }
@@ -6349,6 +6375,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                     const finalLocation = locationName.trim() || 'Sede Local';
                     setLocationName(finalLocation);
                     localStorage.setItem('netmonitor_current_location', finalLocation);
+                    syncPrefRef.current({ locationName: finalLocation });
                     setShowLocationModal(false);
                     addAlert(`📍 Ubicación de pruebas asignada a: "${finalLocation}"`, 'success');
                   }}
@@ -6409,6 +6436,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                       const finalLocation = locationName.trim() || 'Sede Local';
                       setLocationName(finalLocation);
                       localStorage.setItem('netmonitor_current_location', finalLocation);
+                      syncPrefRef.current({ locationName: finalLocation });
                       setShowPostScanLocationModal(false);
                       addAlert(`📍 Ubicación de pruebas asignada a: "${finalLocation}"`, 'success');
                     }
@@ -6469,6 +6497,7 @@ Generado por: RedMonitor Network Diagnostic Tool`;
                       const finalLocation = locationName.trim() || 'Sede Local';
                       setLocationName(finalLocation);
                       localStorage.setItem('netmonitor_current_location', finalLocation);
+                      syncPrefRef.current({ locationName: finalLocation });
                       setShowPostScanLocationModal(false);
                       addAlert(`📍 Ubicación de pruebas asignada a: "${finalLocation}"`, 'success');
                     }}
@@ -6483,6 +6512,27 @@ Generado por: RedMonitor Network Diagnostic Tool`;
           </div>
         </div>
       )}
+
+      <QuickSearchPalette
+        isOpen={isQuickSearchOpen}
+        onClose={() => setIsQuickSearchOpen(false)}
+        devices={processedDevices}
+        enabledFeatures={enabledFeatures}
+        onSelectView={(view, subTab) => {
+          setActiveView(view);
+          if (view === 'auditorias_red') {
+            setAuditSubTab(subTab || 'audit');
+          }
+          setIsMobileMenuOpen(false);
+        }}
+        onSelectDevice={(dev) => {
+          setSelectedDevice(dev);
+          setIsEditingName(false);
+          setIsEditingVendor(false);
+          setIsEditingLocation(false);
+          setModalTab('info');
+        }}
+      />
 
       {dialogElement}
     </div>

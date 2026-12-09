@@ -239,6 +239,8 @@ export function getSwitchBackupDevices(): SwitchBackupDevice[] {
   return loadBackupDevices();
 }
 
+const MAX_REVISIONS_PER_SWITCH = 25;
+
 export function addConfigRevision(
   deviceId: string,
   configText: string,
@@ -269,6 +271,9 @@ export function addConfigRevision(
   };
 
   device.revisions.unshift(newRev);
+  if (device.revisions.length > MAX_REVISIONS_PER_SWITCH) {
+    device.revisions = device.revisions.slice(0, MAX_REVISIONS_PER_SWITCH);
+  }
   device.lastBackupDate = newRev.timestamp;
   saveBackupDevices(devices);
   return devices;

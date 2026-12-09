@@ -4,6 +4,7 @@ import {
   ExternalLink, Zap, ShieldCheck, AlertTriangle, CheckCircle2, XCircle, Cpu, Cable, Power
 } from 'lucide-react';
 import { Device } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface RemoteDiagnosticToolsProps {
   device?: Device | null;
@@ -33,11 +34,12 @@ export default function RemoteDiagnosticTools({
 
   // Web Probe states
   const [webProbeResult, setWebProbeResult] = useState<{
+    reachable?: boolean;
     hasHttpAdmin: boolean;
     title: string;
     httpUrl: string;
     httpsUrl: string;
-    statusCode: number;
+    statusCode: number | null;
     serverBanner: string;
   } | null>(null);
   const [isProbingWeb, setIsProbingWeb] = useState<boolean>(false);
@@ -60,28 +62,39 @@ export default function RemoteDiagnosticTools({
     runWebProbe(targetIp);
   }, [targetIp]);
 
-  // Handle continuous ping simulation / backend call
+  // Continuous real ping diagnostics (tracks lost packets honestly instead of inventing numbers)
+  const [pingSentCount, setPingSentCount] = useState<number>(0);
+  const [pingLostCount, setPingLostCount] = useState<number>(0);
+  const [pingLastError, setPingLastError] = useState<string | null>(null);
+
   useEffect(() => {
     let interval: any = null;
     if (isPingRunning) {
+      setPingLastError(null);
       interval = setInterval(async () => {
+        setPingSentCount((s) => s + 1);
         try {
-          const res = await fetch('/api/tools/ping', {
+          const res = await apiFetch('/api/tools/ping', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ip: targetIp, count: 1 })
           });
           if (res.ok) {
             const data = await res.json();
-            const val = data.avgPing || Math.floor(Math.random() * 8) + 2;
-            setPingHistory((prev) => [...prev.slice(-19), val]);
+            if (data.reachable && typeof data.avgPing === 'number') {
+              setPingLastError(null);
+              setPingHistory((prev) => [...prev.slice(-19), data.avgPing]);
+            } else {
+              setPingLostCount((l) => l + 1);
+              setPingLastError(data.status || 'Sin respuesta ICMP');
+            }
           } else {
-            const val = Math.floor(Math.random() * 8) + 2;
-            setPingHistory((prev) => [...prev.slice(-19), val]);
+            setPingLostCount((l) => l + 1);
+            setPingLastError('Error consultando diagnóstico ICMP');
           }
         } catch {
-          const val = Math.floor(Math.random() * 8) + 2;
-          setPingHistory((prev) => [...prev.slice(-19), val]);
+          setPingLostCount((l) => l + 1);
+          setPingLastError('Sin conexión con el servidor de diagnóstico');
         }
       }, 1000);
     }
@@ -90,21 +103,24 @@ export default function RemoteDiagnosticTools({
     };
   }, [isPingRunning, targetIp]);
 
-  // Calculate stats when history updates
+  // Calculate stats when history or packet loss updates
   useEffect(() => {
+    const lossPercent = pingSentCount > 0 ? Math.round((pingLostCount / pingSentCount) * 100) : 0;
     if (pingHistory.length > 0) {
       const min = Math.min(...pingHistory);
       const max = Math.max(...pingHistory);
       const avg = Math.round(pingHistory.reduce((a, b) => a + b, 0) / pingHistory.length);
       const jitter = Math.abs(max - min);
-      setPingStats({ min, avg, max, jitter, loss: 0 });
+      setPingStats({ min, avg, max, jitter, loss: lossPercent });
+    } else {
+      setPingStats({ min: 0, avg: 0, max: 0, jitter: 0, loss: lossPercent });
     }
-  }, [pingHistory]);
+  }, [pingHistory, pingSentCount, pingLostCount]);
 
   const runWebProbe = async (ip: string) => {
     setIsProbingWeb(true);
     try {
-      const res = await fetch('/api/tools/webprobe', {
+      const res = await apiFetch('/api/tools/webprobe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ip })
@@ -114,22 +130,24 @@ export default function RemoteDiagnosticTools({
         setWebProbeResult(data);
       } else {
         setWebProbeResult({
-          hasHttpAdmin: true,
-          title: `Interfaz Web de Configuración (${ip})`,
+          reachable: false,
+          hasHttpAdmin: false,
+          title: `Sin respuesta HTTP/HTTPS en ${ip}`,
           httpUrl: `http://${ip}`,
           httpsUrl: `https://${ip}`,
-          statusCode: 200,
-          serverBanner: "HTTP Embedded Web Server"
+          statusCode: null,
+          serverBanner: 'No accesible o rechazado'
         });
       }
     } catch {
       setWebProbeResult({
-        hasHttpAdmin: true,
-        title: `Interfaz Web de Configuración (${ip})`,
+        reachable: false,
+        hasHttpAdmin: false,
+        title: `Error de red al sondear ${ip}`,
         httpUrl: `http://${ip}`,
         httpsUrl: `https://${ip}`,
-        statusCode: 200,
-        serverBanner: "HTTP Embedded Web Server"
+        statusCode: null,
+        serverBanner: 'Sin conexión con backend'
       });
     } finally {
       setIsProbingWeb(false);
@@ -140,19 +158,19 @@ export default function RemoteDiagnosticTools({
     setIsWolSending(true);
     setWolStatus(null);
     try {
-      const res = await fetch('/api/tools/wol', {
+      const res = await apiFetch('/api/tools/wol', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mac: targetMac, ip: targetIp })
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
         setWolStatus(data.message || `Paquete Mágico WoL enviado a ${targetMac}`);
       } else {
-        setWolStatus(`Paquete Mágico WoL (UDP:9) enviado a ${targetMac}`);
+        setWolStatus(data.error || `No se pudo enviar el paquete WoL a ${targetMac}`);
       }
     } catch {
-      setWolStatus(`Paquete Mágico WoL (UDP:9) enviado a ${targetMac}`);
+      setWolStatus(`Error de comunicación al intentar enviar WoL a ${targetMac}`);
     } finally {
       setIsWolSending(false);
     }
@@ -281,7 +299,7 @@ export default function RemoteDiagnosticTools({
             </div>
 
             {/* Metrics */}
-            <div className="grid grid-cols-4 gap-2 text-center text-xs">
+            <div className="grid grid-cols-5 gap-2 text-center text-xs">
               <div className="bg-slate-900/80 p-1.5 rounded border border-slate-800">
                 <span className="text-[9px] uppercase text-slate-500 font-bold block">Min</span>
                 <span className="font-mono font-bold text-emerald-400">{pingStats.min} ms</span>
@@ -298,7 +316,18 @@ export default function RemoteDiagnosticTools({
                 <span className="text-[9px] uppercase text-slate-500 font-bold block">Jitter</span>
                 <span className="font-mono font-bold text-slate-300">{pingStats.jitter} ms</span>
               </div>
+              <div className="bg-slate-900/80 p-1.5 rounded border border-slate-800">
+                <span className="text-[9px] uppercase text-slate-500 font-bold block">Pérdida</span>
+                <span className={`font-mono font-bold ${pingStats.loss > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                  {pingStats.loss}%
+                </span>
+              </div>
             </div>
+            {pingLastError && (
+              <div className="mt-2 text-[11px] font-mono text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded px-2.5 py-1">
+                {pingLastError}
+              </div>
+            )}
           </div>
         </div>
 
@@ -325,7 +354,7 @@ export default function RemoteDiagnosticTools({
               <div className="bg-[#0B1120] border border-slate-800 p-3 rounded text-xs space-y-2 mb-3">
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 font-medium">Título del Servidor:</span>
-                  <span className="font-mono font-semibold text-emerald-400 max-w-[200px] truncate">
+                  <span className={`font-mono font-semibold max-w-[200px] truncate ${webProbeResult.reachable === false ? 'text-amber-400' : 'text-emerald-400'}`}>
                     {webProbeResult.title}
                   </span>
                 </div>
@@ -337,7 +366,13 @@ export default function RemoteDiagnosticTools({
 
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 font-medium">Estado de Respuesta:</span>
-                  <span className="font-mono text-emerald-400 font-bold">200 OK (Web Activa)</span>
+                  {webProbeResult.reachable === false ? (
+                    <span className="font-mono text-rose-400 font-bold">Sin respuesta HTTP/HTTPS</span>
+                  ) : (
+                    <span className="font-mono text-emerald-400 font-bold">
+                      {webProbeResult.statusCode ? `${webProbeResult.statusCode} OK (Web Activa)` : 'Web Activa'}
+                    </span>
+                  )}
                 </div>
 
                 {/* DIRECT CLICK TO OPEN WEB INTERFACE */}

@@ -229,9 +229,9 @@ export default function NetworkWiki() {
       3. **Pérdida de Paquetes (Packet Loss)**: Descarta tramas simuladas de forma intermitente (del 5% al 45%), simulando ruido electromagnético severo en cableado UTP o fibras ópticas con suciedad.
       4. **Bucle de Capa 2 (Broadcast Storm)**: Simula un loop físico sin protocolo Spanning Tree activo, lo que desencadena consumo del 100% en los procesadores del switch.`,
       steps: [
-        'Vaya al módulo "Consola de Pruebas" en el menú lateral.',
+        'Vaya al módulo "Diagnóstico" -> pestaña "Pruebas e Inyector".',
         'Elija una de las anomalías técnicas disponibles en el panel de inyección interactiva.',
-        'Haga clic en "Inyectar Anomalía" y observe los efectos inmediatos en los gráficos de la Vista General.',
+        'Haga clic en "Inyectar Anomalía" y observe los efectos inmediatos en los gráficos de Resumen -> Vista General.',
         'Use el botón "Restaurar Red" para limpiar todos los fallos artificiales inyectados y volver al estado óptimo de línea base.'
       ]
     },
@@ -248,7 +248,7 @@ export default function NetworkWiki() {
       * **Mitigación en Lenguaje Natural**: Explica de forma amena y profesional por qué se están perdiendo paquetes o por qué se caen los servicios PoE.
       * **Generación de Comandos de CLI**: Proporciona comandos de configuración reales para marcas líderes (Cisco IOS, Juniper, Aruba, Mikrotik RouterOS) que solucionan el problema diagnosticado (Ej: Configurar Spanning Tree, Port-Security o políticas de VLANs).`,
       steps: [
-        'Ingrese a "Copiloto AI" en el panel lateral.',
+        'Ingrese al módulo "Diagnóstico" -> pestaña "Copiloto AI" (o presione Ctrl+K para buscarlo al instante).',
         'Haga clic en "Generar Diagnóstico Completo" para que la inteligencia lea la matriz actual del sistema en tiempo real.',
         'Revise las recomendaciones estructuradas que incluyen el análisis del problema, diagnóstico causal y comandos de mitigación paso a paso.',
         'Utilice el chat interactivo para hacer preguntas específicas sobre tu infraestructura o para traducir configuraciones a marcas de hardware particulares.'
@@ -268,10 +268,10 @@ export default function NetworkWiki() {
       * **Ping de Borde (Latency)**: Tiempo de respuesta hacia el servidor de speedtest de borde (generalmente inferior a los pings transcontinentales).
       * **Jitter**: La fluctuación temporal entre los paquetes ping recibidos. Un jitter superior a **30 ms** degrada de forma severa llamadas de VoIP y videoconferencias.`,
       steps: [
-        'Navegue a la pestaña "Test de Velocidad".',
-        'Haga clic en el botón circular central "Iniciar Test" para disparar la simulación de transferencia.',
+        'Navegue al módulo "Diagnóstico" -> pestaña "Test de Velocidad".',
+        'Haga clic en el botón circular central "Iniciar Test" para disparar la prueba de transferencia.',
         'Observe cómo el tacómetro mide secuencialmente el ping/jitter, luego la fase de descarga y finalmente la fase de subida.',
-        'Compare los resultados obtenidos contra el ancho de banda contratado con su ISP para reclamar por bajo rendimiento o sobreventa de línea.'
+        'Compare los resultados obtenidos contra el ancho de banda contratado con su ISP para validar el rendimiento de la línea.'
       ]
     },
     {
@@ -343,7 +343,7 @@ export default function NetworkWiki() {
         * 🐢 *Lento (> 50 ms)*: Identifica saturaciones de buffer o canales con atenuación severa.
         * ❌ *Inalcanzable*: Filtra aquellos dispositivos caídos o sin respuesta ICMP activa.`,
       steps: [
-        'Vaya a la pestaña de "Ubicaciones Offline" en el menú principal.',
+        'Vaya al módulo "Auditoría y Reportes" -> pestaña "Sedes Offline".',
         'Haga clic en "Nueva Ubicación" para registrar una sucursal, o seleccione una de las sedes existentes.',
         'Use el panel de "Filtros de Inspección de Red" para segmentar los equipos según su "Estado de Conexión" o "Latencia de Ping". Verá que tanto el mapa SVG como la tabla de abajo se actualizan al instante.',
         'Ajuste el control deslizante de "Separación" y alterne los interruptores "Mostrar Nombres" y "Mostrar IPs" para optimizar la claridad visual del plano físico.'
@@ -365,7 +365,7 @@ export default function NetworkWiki() {
       ### Utilidad de Análisis:
       El log de consola almacena marcas de tiempo de milisegundos precisas, fundamentales para correlacionar en qué minuto exacto se cayó un switch PoE frente a un picos térmicos o sobrecorriente registrada.`,
       steps: [
-        'Abra la pestaña "Consola de Eventos" para ver el buffer de logs en tiempo real.',
+        'Vaya a "Seguridad y Alertas" -> "Eventos y Syslog" y seleccione "Bitácora Local en Vivo".',
         'Filtre los registros por gravedad utilizando los botones rápidos (Ver solo Errores o Advertencias).',
         'Use la barra de búsqueda interna de la consola de logs para buscar cadenas específicas (como "PoE" o "IP 192.168.1.1").',
         'Exporte los registros a formato de texto plano para adjuntar a tickets de soporte técnico o bitácoras de guardia corporativas.'
@@ -474,10 +474,10 @@ export default function NetworkWiki() {
       * **Análisis de Dispositivos con MAC Aleatoria**: Advierte sobre equipos móviles que usan ofuscación de dirección física privada.
       * **Disparo Automático de Alertas**: Envía notificaciones inmediatas a canales configurados (Telegram, Discord) al detectar una conexión desconocida en la subred.`,
       steps: [
-        'Abra la vista "Seguridad & Rogue Devices" desde el menú lateral.',
+        'Abra "Seguridad y Alertas" -> pestaña "Dispositivos Rogue" en el menú principal.',
         'Revise los dispositivos actualmente descubiertos y presione "Aprobar y Agregar a Lista Blanca" para los equipos de confianza.',
         'Configure la política de alerta: si se detecta un host desconocido, el sistema emitirá una alarma acústica y visual en pantalla.',
-        'Para investigar un host no autorizado, copie su dirección MAC e IP y diríjase al "Escáner de Puertos TCP" para auditar sus servicios.'
+        'Para investigar un host no autorizado, copie su dirección MAC e IP y utilice el "Escáner de Puertos TCP" en las acciones del dispositivo para auditar sus servicios.'
       ]
     },
     {
@@ -525,7 +525,7 @@ export default function NetworkWiki() {
         * 7 - Debug (Traza de diagnóstico en profundidad).
       * **Filtrado Dinámico**: Permite filtrar por IP de origen, severidad mínima o texto de mensaje.`,
       steps: [
-        'Acceda a la pestaña "Syslog & Traps" en el menú principal.',
+        'Acceda a "Seguridad y Alertas" -> "Eventos y Syslog" y cambie el origen a "Syslog & Traps SNMP (UDP)".',
         'Verifique que el estado del receptor indique "Escuchando en UDP 514 / 162".',
         'Configure su switch o router para apuntar su Syslog a la IP de esta máquina (ej: logging host 192.168.1.50).',
         'Observe cómo ingresan los eventos en tiempo real: caídas de enlaces de puerto (link-down), autenticaciones administrativas o cambios de topología STP.',
@@ -552,7 +552,7 @@ export default function NetworkWiki() {
       3. Certificado SSL/TLS próximo a caducar (< 7 días).
       4. Spikes de latencia excesiva (> 200 ms) o pérdida de paquetes sostenida.`,
       steps: [
-        'Diríjase a la vista "Notificaciones" en la barra de navegación.',
+        'Diríjase a "Seguridad y Alertas" -> pestaña "Notificaciones".',
         'Haga clic en "Nuevo Canal" y seleccione el tipo (Telegram, Discord, Slack o Webhook genérico).',
         'Complete los parámetros requeridos (Token del Bot y Chat ID para Telegram; Webhook URL para Discord/Slack).',
         'Presione "Probar Envío" para despachar un mensaje de prueba y verificar que llegue correctamente a su teléfono.',
@@ -575,7 +575,7 @@ export default function NetworkWiki() {
       * **Ventanas de Mantenimiento Programadas**: Permite calendarizar paradas con fecha y hora de inicio y fin, definiendo el rango de IPs afectadas y el motivo del trabajo.
       * **Preservación de Métricas SLA**: Los minutos de caída durante una ventana de mantenimiento programada se pueden excluir del cálculo de penalización de disponibilidad (SLA).`,
       steps: [
-        'Abra la sección "Mantenimiento & Silenciado" en el menú lateral.',
+        'Abra "Seguridad y Alertas" -> pestaña "Mantenimiento".',
         'Para silenciar un dispositivo de inmediato, use "Quick Mute", ingrese su IP y seleccione la duración deseada (15m / 1h / 24h).',
         'Para programar una parada futura, haga clic en "Nueva Ventana de Mantenimiento", defina el horario, IPs objetivo y notas técnicas.',
         'Al finalizar las tareas antes de tiempo, puede presionar "Restaurar / Desilenciar" para reactivar la vigilancia en tiempo real.'
@@ -597,7 +597,7 @@ export default function NetworkWiki() {
         * 🟡 **Líneas Modificadas**: Ajustes de parámetros específicos (ej: cambio de número de VLAN o velocidad de puerto).
       * **Restauración Rápida (Rollback)**: Permite copiar la versión estable anterior para restaurar el switch a su estado operativo funcional en segundos.`,
       steps: [
-        'Vaya a la vista "Respaldos de Configuración" en la barra de navegación.',
+        'Vaya a "Sistema" -> pestaña "Respaldos Config" en la barra de navegación.',
         'Seleccione el switch deseado o agregue uno nuevo indicando su marca (Cisco, Mikrotik, HP, etc.) y modelo.',
         'Haga clic en "Nueva Revisión" y pegue el volcado de la configuración actual o cargue el archivo de texto exportado.',
         'Abra la pestaña "Comparador Diff", elija dos versiones históricas y presione "Comparar Revisiones".',
@@ -621,7 +621,7 @@ export default function NetworkWiki() {
       * **MTTR (Mean Time To Recovery / Repair)**: Tiempo promedio en minutos que toma restablecer el servicio una vez ocurrida una caída.
       * **Exportación de Informes**: Genera reportes estructurados listos para imprimir o exportar con desglose por equipo.`,
       steps: [
-        'Acceda a la pestaña "Reportes de SLA" en el menú lateral.',
+        'Acceda a "Auditoría y Reportes" -> pestaña "Reportes SLA".',
         'Seleccione el período de evaluación (Últimas 24 horas, Últimos 7 días o Últimos 30 días).',
         'Defina el umbral de SLA objetivo (por ejemplo, 99.9%).',
         'Revise la tabla de cumplimiento: los equipos que superen el SLA se mostrarán con insignia verde, mientras que los incumplimientos se destacarán en rojo.',
@@ -710,7 +710,7 @@ export default function NetworkWiki() {
       * **Archivo Histórico & Comparativa Temporal**:
         * Guardado de instantáneas en memoria persistente para comparar la evolución de la red a lo largo de los meses.`,
       steps: [
-        'Haga clic en "Informes & Optimización" en la sección de Operaciones del menú lateral (o pulse el botón correspondiente desde Auditorías de Red).',
+        'Haga clic en "Auditoría y Reportes" -> pestaña "Informes y Optimización" (o presione Ctrl+K para ir directamente).',
         'Revise el "Diagnóstico Actual & KPIs": observe el Score de Salud de la red, los dispositivos caídos y los picos de latencia.',
         'Haga clic en "Configurar Informe" si desea personalizar el título, la organización, el nombre del auditor o acotar el alcance a una subred específica.',
         'Explore la pestaña "Vulnerabilidades" para examinar los riesgos clasificados por severidad (Crítica, Alta, Media) con sus respectivos vectores de ataque y soluciones.',
@@ -980,7 +980,7 @@ export default function NetworkWiki() {
       steps: [
         'Cree el bot en Telegram con @BotFather o genere el Webhook en Discord desde los ajustes del canal.',
         'Obtenga el token de autenticación o la URL del Webhook.',
-        'Diríjase a la sección "Notificaciones" en el menú principal de RedMonitor.',
+        'Diríjase a "Seguridad y Alertas" -> pestaña "Notificaciones" en RedMonitor.',
         'Haga clic en "Nuevo Canal", ingrese los datos y presione "Probar Envío".',
         'Compruebe la recepción del mensaje de prueba en su celular y active las alertas de dispositivos caídos.'
       ]
@@ -1021,7 +1021,7 @@ export default function NetworkWiki() {
         'Verifique que el Firewall permita el tráfico entrante en el puerto 514 UDP.',
         'Aplique los comandos correspondientes en su conmutador Cisco, Mikrotik o firewall.',
         'Desconecte y reconecte un cable Ethernet en el switch para disparar un evento link-down / link-up.',
-        'Abra la pestaña "Syslog & Traps" en RedMonitor para confirmar la llegada del log en tiempo real.'
+        'Abra "Seguridad y Alertas" -> "Eventos y Syslog" -> "Syslog & Traps SNMP (UDP)" para confirmar la llegada del log en tiempo real.'
       ]
     },
     {
@@ -1191,6 +1191,26 @@ export default function NetworkWiki() {
         'Verifique la insignia superior debajo de la barra de parámetros en Telemetría SNMP o Topología de Switches.',
         'Verde = Datos leídos en vivo desde el agente SNMP del dispositivo.',
         'Ámbar = Modo Simulado / Fallback porque el dispositivo no respondió en UDP:161.'
+      ]
+    },
+    {
+      id: 'guide-busqueda-rapida-ctrl-k',
+      category: 'guide',
+      title: 'Manual: Buscador Global Instantáneo (Ctrl + K) y Navegación por 6 Módulos',
+      tags: ['Atajos', 'Ctrl+K', 'Cmd+K', 'Menú', 'Modo Simple', 'Modo Avanzado', 'Navegación'],
+      summary: 'Cómo saltar en milisegundos a cualquier herramienta, dispositivo o dirección IP usando Ctrl+K y la estructura simplificada de 6 módulos.',
+      content: `RedMonitor organiza todas las herramientas operativas en **6 módulos principales** dentro del Modo Avanzado (*Resumen*, *Red y Equipos*, *Diagnóstico*, *Auditoría y Reportes*, *Seguridad y Alertas*, y *Sistema*), mientras que el **Modo Simple** concentra los 5 flujos cotidianos más usados.
+
+      ### Buscador Global (Ctrl + K / Cmd + K):
+      * Presione **Ctrl + K** (Windows/Linux) o **Cmd + K** (macOS) en cualquier pantalla —o pulse el botón **Buscar (Ctrl+K)** en la barra de ubicación— para abrir la paleta de salto rápido.
+      * Escriba el nombre de una herramienta (ej: *SNMP*, *SSL*, *IPAM*, *Syslog*) o el nombre/IP/MAC de un dispositivo descubierto para abrirlo de inmediato con las flechas del teclado y **Enter**.
+
+      ### Sincronización de Preferencias por Usuario:
+      * Los módulos visibles, el tema visual (oscuro/claro), la velocidad de escaneo y los alias personalizados se sincronizan automáticamente con tu sesión iniciada.`,
+      steps: [
+        'Presione Ctrl + K (o Cmd + K en Mac) desde cualquier módulo de RedMonitor.',
+        'Escriba parte del módulo, pestaña, IP o fabricante que desea localizar.',
+        'Use las flechas Arriba/Abajo para resaltar el resultado y presione Enter para abrir la vista o la ficha del equipo.'
       ]
     }
   ];

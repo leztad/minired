@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { Device, Sensor } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface NetworkAICopilotProps {
   devices: Device[];
@@ -67,7 +68,7 @@ export default function NetworkAICopilot({
     }, 1200);
 
     try {
-      const response = await fetch('/api/diagnose', {
+      const response = await apiFetch('/api/diagnose', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'

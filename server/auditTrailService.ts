@@ -27,6 +27,7 @@ export interface AuditTrailEvent {
 }
 
 const MAX_AUDIT_EVENTS = 500;
+const AUDIT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
 function resolveAuditTrailFile(): string {
   const cwdFile = path.join(process.cwd(), "audit-trail.json");
@@ -44,6 +45,16 @@ function resolveAuditTrailFile(): string {
 
 const AUDIT_TRAIL_FILE = resolveAuditTrailFile();
 
+function pruneAuditEvents(events: AuditTrailEvent[]): AuditTrailEvent[] {
+  const cutoff = Date.now() - AUDIT_RETENTION_MS;
+  return events
+    .filter((e) => {
+      const ts = Date.parse(e.timestamp);
+      return Number.isNaN(ts) || ts >= cutoff;
+    })
+    .slice(0, MAX_AUDIT_EVENTS);
+}
+
 function readEvents(): AuditTrailEvent[] {
   if (!fs.existsSync(AUDIT_TRAIL_FILE)) {
     return [];
@@ -51,7 +62,7 @@ function readEvents(): AuditTrailEvent[] {
   try {
     const raw = fs.readFileSync(AUDIT_TRAIL_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? pruneAuditEvents(parsed) : [];
   } catch {
     return [];
   }
@@ -59,7 +70,7 @@ function readEvents(): AuditTrailEvent[] {
 
 function writeEvents(events: AuditTrailEvent[]): void {
   try {
-    fs.writeFileSync(AUDIT_TRAIL_FILE, JSON.stringify(events, null, 2), "utf8");
+    fs.writeFileSync(AUDIT_TRAIL_FILE, JSON.stringify(pruneAuditEvents(events), null, 2), "utf8");
   } catch (err) {
     console.error("Failed to write audit trail file:", err);
   }
@@ -87,7 +98,7 @@ export function recordAuditEvent(input: {
     severity: input.severity || "info"
   };
 
-  const next = [event, ...existing].slice(0, MAX_AUDIT_EVENTS);
+  const next = pruneAuditEvents([event, ...existing]);
   writeEvents(next);
   return event;
 }

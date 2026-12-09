@@ -10,6 +10,7 @@ import { Device, DetailedNetworkReport, VulnerabilityItem, OptimizationStep, Net
 import { generateDetailedNetworkReport } from '../utils/reportGenerator';
 import { generateFormalPdfReport } from '../utils/pdfReportExport';
 import { asyncGetItem, asyncSetItem } from '../utils/storageUtils';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface NetworkDetailedReportsProps {
   devices: Device[];
@@ -168,7 +169,7 @@ export default function NetworkDetailedReports({
     onAddLog("🧠 Solicitando análisis heurístico/AI en profundidad para el informe...", "info");
 
     try {
-      const res = await fetch('/api/diagnose', {
+      const res = await apiFetch('/api/diagnose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

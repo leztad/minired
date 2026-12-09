@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { resolveVendorByMac, resolveDeviceNameByMac } from '../utils/macUtils';
 import { useDebounce } from '../hooks/useDebounce';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface MapSubredProps {
   devices: Device[];
@@ -84,8 +85,9 @@ function MapSubred({ devices, onSelectDevice, isDemoMode = true, selectedDeviceI
 
   useEffect(() => {
     const fetchTelemetry = () => {
-      fetch('/api/host-telemetry')
-        .then(res => res.json())
+      if (!localStorage.getItem('netmonitor_auth_token')) return;
+      apiFetch('/api/host-telemetry')
+        .then(res => (res.ok ? res.json() : null))
         .then(data => {
           if (data && !data.error) {
             setHostTelemetry({

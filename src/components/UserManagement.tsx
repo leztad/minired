@@ -26,19 +26,31 @@ interface UserManagementProps {
 }
 
 export const AVAILABLE_FEATURES = [
-  { key: 'sensores', label: 'Monitoreo de Sondas y Sensores', icon: Cpu, category: 'Hardware & IoT', desc: 'Monitoreo en tiempo real de sondas de temperatura, ping ICMP, puertos y servicios HTTP.' },
-  { key: 'dispositivos', label: 'Gestión de Dispositivos e IPs', icon: Server, category: 'Hosts & Equipos', desc: 'Inventario interactivo de hosts, direcciones IP/MAC, marcas OUI y auditoría de red.' },
-  { key: 'snmp_telemetry', label: 'Telemetría Profunda SNMP & Hardware', icon: Radio, category: 'Hardware & SNMP', desc: 'Monitoreo de CPU, memoria RAM, temperatura, interfaces IF-MIB, uptime y MIBs en conmutadores y servidores.' },
-  { key: 'topologia_switches', label: 'Mapeo Automático de Switches (LLDP/CDP)', icon: Network, category: 'Topología & Switches L2', desc: 'Descubrimiento y visualización de topología de conmutadores por puerto, vecinos LLDP/CDP, presupuesto PoE y VLANs.' },
-  { key: 'notificaciones', label: 'Canales de Alerta y Notificaciones', icon: Bell, category: 'Alertas & Notificaciones', desc: 'Despacho automatizado y desatendido de alertas hacia Telegram, Discord, Slack, Teams y Webhooks REST.' },
-  { key: 'ancho_banda', label: 'Gráficos de Ancho de Banda', icon: Activity, category: 'Tráfico en Vivo', desc: 'Graficador dinámico del consumo instantáneo en megabits (Mbps) por cada equipo.' },
-  { key: 'testeo', label: 'Consola de Pruebas y Diagnóstico', icon: Terminal, category: 'Herramientas de Red', desc: 'Herramientas interactivas para trazas Ping, Traceroute y escaneo de puertos TCP abiertos.' },
-  { key: 'ai_diagnostic', label: 'Copiloto de Inteligencia Artificial', icon: Brain, category: 'IA & Automatización', desc: 'Sugerencias de optimización y diagnósticos inteligentes de red utilizando el modelo Gemini.' },
-  { key: 'speed_test', label: 'Test de Velocidad de Canal', icon: Gauge, category: 'Rendimiento', desc: 'Medición de velocidad local, jitter, pérdidas de paquetes y latencia WAN.' },
-  { key: 'auditorias_red', label: 'Auditorías y Reportes de Seguridad', icon: ShieldCheck, category: 'Seguridad Informática', desc: 'Escaneo automatizado de vulnerabilidades y buenas prácticas recomendadas por expertos.' },
-  { key: 'diseno_red', label: 'Planificador y Topología (L2/L3)', icon: Layers, category: 'Diseño Corporativo', desc: 'Planificación de subredes CIDR, diagramas de topología y mapeo lógico de routers/switches.' },
-  { key: 'event_logger', label: 'Consola de Syslog / Eventos', icon: Terminal, category: 'Bitácora general', desc: 'Historial detallado en tiempo real de caídas de enlaces, accesos de usuarios y alertas.' },
-  { key: 'wiki_soporte', label: 'Base de Conocimientos y Wiki', icon: HelpCircle, category: 'Wiki Soporte', desc: 'Glosario completo de redes y telecomunicaciones con guías paso a paso para el operador.' }
+  { key: 'dispositivos', label: 'Gestión de Dispositivos e IPs', icon: Server, category: 'Red y Equipos', desc: 'Inventario interactivo de hosts, direcciones IP/MAC, marcas OUI y diagnóstico por equipo.' },
+  { key: 'sensores', label: 'Monitoreo de Sondas y Sensores', icon: Cpu, category: 'Red y Equipos', desc: 'Monitoreo en tiempo real de sondas de temperatura, ping ICMP, puertos y servicios HTTP.' },
+  { key: 'ancho_banda', label: 'Gráficos de Ancho de Banda', icon: Activity, category: 'Red y Equipos', desc: 'Graficador dinámico del consumo instantáneo en megabits (Mbps) por cada equipo.' },
+  { key: 'snmp_telemetry', label: 'Telemetría Profunda SNMP & Hardware', icon: Radio, category: 'Red y Equipos', desc: 'Monitoreo de CPU, RAM, temperatura, interfaces IF-MIB y uptime en switches y servidores.' },
+  { key: 'topologia_switches', label: 'Topología de Switches (LLDP/CDP)', icon: Network, category: 'Red y Equipos', desc: 'Descubrimiento puerto a puerto, vecinos LLDP/CDP, presupuesto PoE y VLANs.' },
+  { key: 'diseno_red', label: 'Planificador y Herramientas L2/L3', icon: Layers, category: 'Red y Equipos', desc: 'Planificación de subredes CIDR, diagramas de topología y mapeo lógico de routers/switches.' },
+
+  { key: 'testeo', label: 'Consola de Pruebas y Diagnóstico', icon: Terminal, category: 'Diagnóstico', desc: 'Herramientas interactivas para trazas Ping, Traceroute, inyección de fallas y escaneo TCP.' },
+  { key: 'speed_test', label: 'Test de Velocidad de Canal (WAN)', icon: Gauge, category: 'Diagnóstico', desc: 'Medición de velocidad de descarga/subida, jitter y latencia hacia Internet.' },
+  { key: 'estabilidad_red', label: 'Estabilidad, Jitter y Microcortes', icon: Activity, category: 'Diagnóstico', desc: 'Monitor continuo de pérdida de paquetes ICMP y microcortes sostenidos por host.' },
+  { key: 'auditoria_ssl', label: 'Auditor de Certificados SSL / TLS', icon: Lock, category: 'Diagnóstico', desc: 'Inspección de vigencia, emisores, TLS 1.2/1.3 y vencimientos en portales HTTPS.' },
+  { key: 'ai_diagnostic', label: 'Copiloto de Inteligencia Artificial', icon: Brain, category: 'Diagnóstico', desc: 'Diagnósticos automatizados de red y planes de mitigación asistidos por IA.' },
+
+  { key: 'auditorias_red', label: 'Auditorías, Checklist y Planos por Piso', icon: ShieldCheck, category: 'Auditoría y Reportes', desc: 'Inventario auditado, checklist técnico, análisis de deriva y planos arquitectónicos.' },
+  { key: 'informes_optimizacion', label: 'Informes Detallados PDF / Excel', icon: Layers, category: 'Auditoría y Reportes', desc: 'Matriz de vulnerabilidades, índice de salud y exportación formal en PDF, CSV y Markdown.' },
+  { key: 'reportes_sla', label: 'Cumplimiento SLA y Disponibilidad', icon: Clock, category: 'Auditoría y Reportes', desc: 'Cálculo de Uptime %, MTBF, MTTR y cumplimiento de acuerdos de nivel de servicio.' },
+  { key: 'ubicaciones_offline', label: 'Sedes Offline y Multi-Sitio', icon: Server, category: 'Auditoría y Reportes', desc: 'Gestión aislada por sucursal/sede con mapas topológicos y comparativas offline.' },
+
+  { key: 'seguridad_rogue', label: 'Detección Rogue & ARP Spoofing', icon: ShieldAlert, category: 'Seguridad y Alertas', desc: 'Lista blanca de hardware MAC y detección automática de intrusos no autorizados.' },
+  { key: 'event_logger', label: 'Eventos en Vivo y Syslog / Traps UDP', icon: Terminal, category: 'Seguridad y Alertas', desc: 'Bitácora unificada de eventos locales y receptor pasivo Syslog (UDP) + Traps SNMP.' },
+  { key: 'notificaciones', label: 'Canales de Alerta (Telegram / Discord / Webhook)', icon: Bell, category: 'Seguridad y Alertas', desc: 'Despacho automatizado de incidentes hacia mensajería y webhooks REST.' },
+  { key: 'mantenimiento', label: 'Ventanas de Mantenimiento y Quick Mute', icon: Shield, category: 'Seguridad y Alertas', desc: 'Silenciado temporal controlado de alarmas durante ventanas de trabajo en racks.' },
+
+  { key: 'respaldos_config', label: 'Respaldos de Switches y Comparador Diff', icon: Key, category: 'Sistema', desc: 'Control de revisiones de running-config y comparador visual línea a línea.' },
+  { key: 'wiki_soporte', label: 'Base de Conocimientos y Wiki', icon: HelpCircle, category: 'Sistema', desc: 'Glosario completo de redes y manuales paso a paso actualizados.' }
 ];
 
 export default function UserManagement({ authToken, currentUser, onAddLog, enabledFeatures, onUpdateFeatures }: UserManagementProps) {

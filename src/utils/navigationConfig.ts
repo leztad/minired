@@ -79,8 +79,8 @@ export const NAV_MODULES: NavModuleDefinition[] = [
     tabs: [
       { id: 'testeo', view: 'testeo', label: 'Consola de Pruebas', featureKey: 'testeo' },
       { id: 'speed_test', view: 'speed_test', label: 'Velocidad WAN', featureKey: 'speed_test' },
-      { id: 'estabilidad_red', view: 'estabilidad_red', label: 'Estabilidad & Jitter' },
-      { id: 'auditoria_ssl', view: 'auditoria_ssl', label: 'Auditor SSL / TLS' },
+      { id: 'estabilidad_red', view: 'estabilidad_red', label: 'Estabilidad & Jitter', featureKey: 'estabilidad_red' },
+      { id: 'auditoria_ssl', view: 'auditoria_ssl', label: 'Auditor SSL / TLS', featureKey: 'auditoria_ssl' },
       { id: 'ai_diagnostic', view: 'ai_diagnostic', label: 'Copiloto AI', featureKey: 'ai_diagnostic' }
     ]
   },
@@ -92,9 +92,9 @@ export const NAV_MODULES: NavModuleDefinition[] = [
     tabs: [
       { id: 'auditorias_red_audit', view: 'auditorias_red', auditSubTab: 'audit', label: '1. Inventario & Checklist', featureKey: 'auditorias_red' },
       { id: 'auditorias_red_floorplan', view: 'auditorias_red', auditSubTab: 'floorplan', label: '2. Planos por Piso', featureKey: 'auditorias_red' },
-      { id: 'informes_optimizacion', view: 'informes_optimizacion', label: '3. Informes PDF / Excel' },
-      { id: 'reportes_sla', view: 'reportes_sla', label: 'Cumplimiento SLA' },
-      { id: 'ubicaciones_offline', view: 'ubicaciones_offline', label: 'Sedes Offline' }
+      { id: 'informes_optimizacion', view: 'informes_optimizacion', label: '3. Informes PDF / Excel', featureKey: 'informes_optimizacion' },
+      { id: 'reportes_sla', view: 'reportes_sla', label: 'Cumplimiento SLA', featureKey: 'reportes_sla' },
+      { id: 'ubicaciones_offline', view: 'ubicaciones_offline', label: 'Sedes Offline', featureKey: 'ubicaciones_offline' }
     ]
   },
   {
@@ -103,10 +103,10 @@ export const NAV_MODULES: NavModuleDefinition[] = [
     subtitle: 'Rogue ARP, eventos y avisos',
     defaultView: 'seguridad_rogue',
     tabs: [
-      { id: 'seguridad_rogue', view: 'seguridad_rogue', label: 'Detección Rogue & ARP' },
+      { id: 'seguridad_rogue', view: 'seguridad_rogue', label: 'Detección Rogue & ARP', featureKey: 'seguridad_rogue' },
       { id: 'eventos_syslog', view: 'event_logger', label: 'Eventos y Syslog', featureKey: 'event_logger' },
       { id: 'notificaciones', view: 'notificaciones', label: 'Canales de Alerta', featureKey: 'notificaciones' },
-      { id: 'mantenimiento', view: 'mantenimiento', label: 'Mantenimiento' }
+      { id: 'mantenimiento', view: 'mantenimiento', label: 'Mantenimiento', featureKey: 'mantenimiento' }
     ]
   },
   {
@@ -116,7 +116,7 @@ export const NAV_MODULES: NavModuleDefinition[] = [
     defaultView: 'configuracion',
     tabs: [
       { id: 'configuracion', view: 'configuracion', label: 'Configuración y Usuarios' },
-      { id: 'respaldos_config', view: 'respaldos_config', label: 'Respaldos Switches & Diff' },
+      { id: 'respaldos_config', view: 'respaldos_config', label: 'Respaldos Switches & Diff', featureKey: 'respaldos_config' },
       { id: 'wiki_soporte', view: 'wiki_soporte', label: 'Wiki y Ayuda', featureKey: 'wiki_soporte' }
     ]
   }

@@ -5,6 +5,7 @@ import {
   Download, ArrowUpRight, HelpCircle, Layers, Radio
 } from 'lucide-react';
 import { Device } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface PacketLossStabilityTestProps {
   devices: Device[];
@@ -118,7 +119,7 @@ export default function PacketLossStabilityTest({
   const probeSinglePacket = async (seq: number): Promise<PacketResult> => {
     const startTime = performance.now();
     try {
-      const res = await fetch(`/api/stability-ping?target=${encodeURIComponent(activeTargetIp)}&size=${packetSize}`);
+      const res = await apiFetch(`/api/stability-ping?target=${encodeURIComponent(activeTargetIp)}&size=${packetSize}`);
       const elapsed = Math.round(performance.now() - startTime);
       
       if (!res.ok) {

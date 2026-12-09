@@ -4,6 +4,7 @@ import {
   ExternalLink, Lock, Unlock, AlertTriangle, CheckCircle2, XCircle, Cpu, Server, Wifi
 } from 'lucide-react';
 import { Device } from '../types';
+import { apiFetch } from '../utils/apiAuthInterceptor';
 
 interface PortScanResult {
   port: number;
@@ -49,7 +50,7 @@ export default function PortScannerModal({
     }, 120);
 
     try {
-      const res = await fetch('/api/portscan', {
+      const res = await apiFetch('/api/portscan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

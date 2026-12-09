@@ -6,6 +6,8 @@ import {
   getViewDisplayTitle
 } from '../navigationConfig';
 
+import { AVAILABLE_FEATURES } from '../../components/UserManagement';
+
 const ALL_ACTIVE_VIEWS: ActiveViewId[] = [
   'vista_general',
   'sensores',
@@ -62,5 +64,18 @@ describe('navigationConfig', () => {
     }
     expect(getViewDisplayTitle('auditorias_red', 'audit')).toBe('Inventario & Checklist');
     expect(getViewDisplayTitle('auditorias_red', 'floorplan')).toBe('Planos por Piso');
+  });
+
+  it('maps every NAV_MODULES featureKey to a registered AVAILABLE_FEATURES toggle', () => {
+    const validKeys = new Set(AVAILABLE_FEATURES.map((f) => f.key));
+    expect(validKeys.size).toBe(21);
+
+    for (const mod of NAV_MODULES) {
+      for (const tab of mod.tabs) {
+        if (tab.featureKey) {
+          expect(validKeys.has(tab.featureKey)).toBe(true);
+        }
+      }
+    }
   });
 });

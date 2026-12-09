@@ -54,15 +54,29 @@ try {
   EVENTS_FILE = path.join(configDir, "syslog-events.json");
 }
 
+const MAX_SYSLOG_EVENTS = 300;
+const MAX_TRAP_EVENTS = 150;
+const SYSLOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 let syslogBuffer: SyslogEvent[] = [];
 let trapBuffer: SnmpTrapEvent[] = [];
+
+function pruneByRetention<T extends { timestamp: string }>(items: T[], maxCount: number): T[] {
+  const cutoff = Date.now() - SYSLOG_RETENTION_MS;
+  return items
+    .filter((item) => {
+      const ts = Date.parse(item.timestamp);
+      return Number.isNaN(ts) || ts >= cutoff;
+    })
+    .slice(0, maxCount);
+}
 
 function loadStoredEvents(): void {
   if (fs.existsSync(EVENTS_FILE)) {
     try {
       const data = JSON.parse(fs.readFileSync(EVENTS_FILE, "utf8"));
-      syslogBuffer = Array.isArray(data.syslog) ? data.syslog : [];
-      trapBuffer = Array.isArray(data.traps) ? data.traps : [];
+      syslogBuffer = Array.isArray(data.syslog) ? pruneByRetention(data.syslog, MAX_SYSLOG_EVENTS) : [];
+      trapBuffer = Array.isArray(data.traps) ? pruneByRetention(data.traps, MAX_TRAP_EVENTS) : [];
     } catch {
       seedDemoEvents();
     }
@@ -73,9 +87,11 @@ function loadStoredEvents(): void {
 
 function saveEvents(): void {
   try {
+    syslogBuffer = pruneByRetention(syslogBuffer, MAX_SYSLOG_EVENTS);
+    trapBuffer = pruneByRetention(trapBuffer, MAX_TRAP_EVENTS);
     fs.writeFileSync(EVENTS_FILE, JSON.stringify({
-      syslog: syslogBuffer.slice(0, 300),
-      traps: trapBuffer.slice(0, 150)
+      syslog: syslogBuffer,
+      traps: trapBuffer
     }, null, 2), "utf8");
   } catch (err) {
     console.error("Error guardando syslog-events.json:", err);
